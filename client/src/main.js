@@ -1796,6 +1796,20 @@ $('#handDock').onclick = e => { const b = e.target.closest('[data-hidx]'); if (b
 $('#tipCancel').onclick = cancelTarget;
 $('#viewDeckBtn').onclick = () => { if (S && (S.phase === 'human' || onlineMode)) showDeckModal(false); };
 $('#relicsRow').onclick = e => { const c = e.target.closest('[data-rid]'); if (c) { const r = getRelic(c.dataset.rid); if (r) toast(`${r.ico} <b>${r.name}</b>：${r.desc}`); } };
+const powerBtn = $('#powerBtn');
+function syncPowerBtn() {
+  if (!powerBtn) return;
+  powerBtn.textContent = scene3d.powerSave ? '🔋' : '✨';
+  powerBtn.title = scene3d.powerSave ? '当前：省电降温模式（点击切高画质）' : '当前：高画质模式（点击切省电）';
+}
+syncPowerBtn();
+if (powerBtn) {
+  powerBtn.onclick = () => {
+    const on = scene3d.togglePowerSave();
+    syncPowerBtn();
+    toast(on ? '🔋 已开启省电降温模式（30fps / 低功耗渲染）' : '✨ 已切换高画质模式（60fps / 柔光阴影）');
+  };
+}
 $('#camBtn').onclick = () => toast(`📷 切换视角：${scene3d.cycleCamera()}`);
 $('#soundBtn').onclick = e => { e.target.textContent = toggleSound() ? '🔊' : '🔇'; };
 $('#restartBtn').onclick = backToTitle;

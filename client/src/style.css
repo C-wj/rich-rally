@@ -910,6 +910,19 @@ html, body {
   margin-top: 6px;
 }
 
+/* ---------- POWER-SAVE MODE (Zero live WebGL backdrop blur) ---------- */
+html.power-save .ts-main,
+html.power-save .score-box,
+html.power-save .energy-box,
+html.power-save .mask {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html.power-save .ts-main { background: rgba(16, 20, 48, .92); }
+html.power-save .score-box,
+html.power-save .energy-box { background: rgba(18, 22, 52, .94); }
+html.power-save .mask { background: rgba(10, 12, 30, .78); }
+
 @media (max-width: 720px) {
   /* Title screen compact mobile layout */
   .title-screen {

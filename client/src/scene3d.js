@@ -64,6 +64,18 @@ export class Scene3D {
     this.diceShadow = null;
     this.diceFaceQuats = {};
     this.shakeAmp = 0;
+
+    // Mobile thermal & battery optimization state
+    const isMobile = (typeof window !== 'undefined') && (
+      window.matchMedia?.('(pointer: coarse)').matches ||
+      /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '')
+    );
+    let savedPref = null;
+    try { savedPref = localStorage.getItem('rr_power_save'); } catch {}
+    this.powerSave = savedPref !== null ? savedPref === '1' : isMobile;
+    this.lastRenderTime = 0;
+    this.shadowDirty = true;
+    this.pageHidden = typeof document !== 'undefined' ? document.hidden : false;
     this.animDice = {
       active: false,
       landing: false,
@@ -86,10 +98,13 @@ export class Scene3D {
       emissiveIntensity: 0.28
     });
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.powerSave,
+      powerPreference: this.powerSave ? 'low-power' : 'default'
+    });
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = this.powerSave ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = !this.powerSave;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.container.appendChild(this.renderer.domElement);
 
@@ -104,7 +119,8 @@ export class Scene3D {
     this.sunLight = new THREE.DirectionalLight(0xffe2b0, 1.5);
     this.sunLight.position.set(14, 26, 14);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
+    const shadowRes = this.powerSave ? 512 : 1024;
+    this.sunLight.shadow.mapSize.set(shadowRes, shadowRes);
     this.sunLight.shadow.camera.near = 2;
     this.sunLight.shadow.camera.far = 70;
     this.sunLight.shadow.camera.left = -16;
@@ -120,11 +136,45 @@ export class Scene3D {
 
     this.buildEnvironment();
     this.bindInput();
+    this.applyPowerProfile();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        this.pageHidden = document.hidden;
+        if (!this.pageHidden) {
+          this.clock.getDelta();
+          this.lastRenderTime = 0;
+        }
+      });
+    }
     new ResizeObserver(() => this.resize()).observe(this.container);
     this.resize();
     this.camera.position.copy(this.camTargetPos);
     this.camera.lookAt(this.camTargetLook);
     this.animate();
+  }
+
+  applyPowerProfile() {
+    const maxDpr = this.powerSave ? 1.35 : 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+    this.renderer.shadowMap.autoUpdate = !this.powerSave;
+    this.shadowDirty = true;
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('power-save', this.powerSave);
+    }
+    // Trim ambient floating motes visibility slightly in power-save mode
+    this.ambientMotes.forEach((am, i) => { am.m.visible = !this.powerSave || i % 2 === 0; });
+  }
+
+  setPowerSave(flag) {
+    this.powerSave = Boolean(flag);
+    try { localStorage.setItem('rr_power_save', this.powerSave ? '1' : '0'); } catch {}
+    this.applyPowerProfile();
+    this.resize();
+    return this.powerSave;
+  }
+
+  togglePowerSave() {
+    return this.setPowerSave(!this.powerSave);
   }
 
   toonMat(color, extra = {}) {
@@ -725,6 +775,7 @@ export class Scene3D {
       this.tileMeshes.push({ group: g, block, topMat, beacon, bldgGroup, blockMesh, springT: 1 });
       if (t.owner >= 0 || t.block) this.updateTile(i, false);
     });
+    this.shadowDirty = true;
   }
 
   pulseTile(i) {
@@ -823,6 +874,7 @@ export class Scene3D {
       tm.bldgGroup.scale.setScalar(animatePop ? 0.01 : 1);
       tm.bldgGroup.userData.popT = animatePop ? 0 : 1;
     }
+    this.shadowDirty = true;
   }
 
   buildPlayers() {
@@ -1065,6 +1117,7 @@ export class Scene3D {
         this.pulseTile(p.pos);
       }
     });
+    this.shadowDirty = true;
   }
 
   updateBeacons() {
@@ -1341,9 +1394,26 @@ export class Scene3D {
     this.renderer.setSize(w, h, false);
   }
 
-  animate() {
-    requestAnimationFrame(() => this.animate());
-    const dt = Math.min(0.05, this.clock.getDelta());
+  animate(now = 0) {
+    requestAnimationFrame(ts => this.animate(ts));
+    if (this.pageHidden) return;
+
+    // Smart frame rate cap: 60fps desktop high-quality; 30fps active / 15fps idle in power-save mode
+    const isActiveAnim = this.dragging || this.activePointers.size > 0 ||
+      this.animDice.active || this.animDice.landing ||
+      this.particles.length > 0 || this.shockwaves.length > 0 ||
+      this.shakeAmp > 0.01 ||
+      this.playerModels.some(pm => pm.hopT < 1) ||
+      this.tileMeshes.some(tm => tm.springT < 1 || (tm.bldgGroup.userData.popT !== undefined && tm.bldgGroup.userData.popT < 1));
+
+    const targetFps = this.powerSave ? (isActiveAnim ? 30 : 15) : 60;
+    const minFrameMs = 1000 / targetFps;
+    if (now && this.lastRenderTime && (now - this.lastRenderTime) < (minFrameMs - 1.5)) {
+      return;
+    }
+    this.lastRenderTime = now;
+
+    const dt = Math.min(0.08, this.clock.getDelta());
     const t = this.clock.elapsedTime;
     const S = this.cb.getState();
 
@@ -1596,6 +1666,12 @@ export class Scene3D {
       this.shakeAmp = 0;
     }
     this.camera.lookAt(this.camTargetLook);
+    if (this.powerSave) {
+      if (this.shadowDirty || isActiveAnim) {
+        this.renderer.shadowMap.needsUpdate = true;
+        this.shadowDirty = false;
+      }
+    }
     this.renderer.render(this.scene, this.camera);
   }
 }
