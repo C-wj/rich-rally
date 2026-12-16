@@ -4,8 +4,9 @@ import {
   WORLDS, ZONES, BOARD_LAYOUT, CHARS, RELICS, CARDS_DB,
   ALL_CARD_IDS, STARTER_IDS, RARITY_COL, getRelic
 } from '@shared/gameData.js';
+import { ROOM_STATUS, WS_CLIENT, WS_SERVER, QUICK_EMOTES } from '@shared/protocol.js';
 import { sfx, toggleSound } from './audio.js';
-import { api, createRoomSocket } from './api.js';
+import { api, createGameSocket, getToken, setToken } from './api.js';
 import { Scene3D } from './scene3d.js';
 
 const $ = s => document.querySelector(s);
@@ -21,13 +22,29 @@ const AUTO = new URLSearchParams(location.search).has('auto');
 let UID = 1;
 let worldIdx = 0;
 let difficulty = 'casual';
+let currentUser = null;
 let playerName = localStorage.getItem('rr_player_name') || '小福';
 let backendOnline = false;
 let S = null;
 let GEN = 0;
-let activeRoomSock = null;
 
-$('#playerNameInput').value = playerName;
+// Online PVP State
+let onlineMode = false;
+let onlineMySeat = 0;
+let onlineRoom = null;
+let onlinePublicRooms = [];
+let onlineChatLines = [];
+let onlineMeta = null;
+let onlineWaitingPrompt = null;
+let lobbyOpen = false;
+let activePromptId = null;
+let starterPromptShown = false;
+let gameSocket = null;
+let onlineEventChain = Promise.resolve();
+
+const mySeatIdx = () => (onlineMode ? onlineMySeat : 0);
+
+$('#playerNameDisplay').textContent = playerName;
 
 function makeCard(id, up = false) { return { uid: UID++, id, up }; }
 function cardSpec(inst) {
@@ -143,14 +160,19 @@ function hideTip() { $('#tip').classList.remove('show'); }
 const CHAR_ICONS = ['🧢', '🎩', '🎀', '🐱'];
 function renderHUD() {
   if (!S) return;
-  const me = S.players[0];
+  const seat = mySeatIdx();
+  const me = S.players[seat] || S.players[0];
   $('#roundHead').textContent = `第 ${S.round} 回合`;
   $('#inflHead').textContent = `租金 ×${inflation()}`;
   $('#scoreList').innerHTML = S.players.map(p => {
     const n = S.tiles.filter(t => t.owner === p.id).length;
+    const isMe = onlineMode ? p.id === seat : p.human;
+    const onDot = onlineMode && !p.ai && onlineMeta?.onlineBySeat
+      ? `<span class="online-dot ${onlineMeta.onlineBySeat[p.id] ? 'on' : 'off'}"></span>` : '';
+    const autoTag = onlineMode && onlineMeta?.autoPlayBySeat?.[p.id] ? '🤖' : '';
     return `<div class="score-row ${p.id === S.turn && !S.over ? 'active' : ''} ${p.dead ? 'dead' : ''}">
       <span class="sr-dot" style="background:${p.color}">${CHAR_ICONS[p.id % 4]}</span>
-      <span class="sr-name">${p.name}${p.human ? '(你)' : ''}${p.jail ? '🔒' : ''}${p.shields > 0 ? '🛡️' : ''}</span>
+      <span class="sr-name">${p.name}${isMe ? '(你)' : ''}${autoTag}${p.jail ? '🔒' : ''}${p.shields > 0 ? '🛡️' : ''}${onDot}</span>
       <span class="sr-cash">${p.dead ? '破产' : fmt(p.cash)}</span>
       <span class="sr-prop">${n}地</span>
     </div>`;
@@ -158,24 +180,44 @@ function renderHUD() {
 
   $('#energyText').textContent = `${me.energy} / ${me.maxEnergy}`;
   $('#energyFill').style.width = `${Math.min(100, Math.round(me.energy / Math.max(1, me.maxEnergy) * 100))}%`;
-  $('#pileText').textContent = `抽${me.draw.length} · 弃${me.discard.length}`;
+  const drawCnt = Array.isArray(me.draw) ? me.draw.length : (me.drawCount ?? 0);
+  const discCnt = Array.isArray(me.discard) ? me.discard.length : (me.discardCount ?? 0);
+  $('#pileText').textContent = `抽${drawCnt} · 弃${discCnt}`;
   $('#shieldText').textContent = `🛡️ ${me.shields}层`;
 
-  const cp = cur();
+  const cp = cur() || me;
   $('#tcOrb').style.background = cp.color;
-  $('#tcText').textContent = S.over ? '对局结束' : `${cp.name} · ${cp.human ? '你的回合' : 'AI思考中…'}`;
+  if (S.over) {
+    $('#tcText').textContent = '对局结束';
+  } else if (onlineMode) {
+    if (S.phase === 'pick_starter') {
+      $('#tcText').textContent = '🎁 正在选择初始遗物…';
+    } else if (onlineWaitingPrompt) {
+      $('#tcText').textContent = `${onlineWaitingPrompt.name} · ${onlineWaitingPrompt.label}…`;
+    } else {
+      const isMyTurn = S.turn === seat;
+      $('#tcText').textContent = `${cp.name} · ${isMyTurn ? '你的回合' : (cp.ai ? 'AI行动中…' : '对手思考中…')}`;
+    }
+  } else {
+    $('#tcText').textContent = `${cp.name} · ${cp.human ? '你的回合' : 'AI思考中…'}`;
+  }
 
-  const upCnt = me.deck.filter(c => c.up).length;
-  $('#viewDeckBtn').textContent = `📚 牌库 (${me.deck.length}${upCnt ? `·${upCnt}+` : ''})`;
+  const deckArr = Array.isArray(me.deck) ? me.deck : [];
+  const upCnt = deckArr.length ? deckArr.filter(c => c.up).length : (me.upgradedCount || 0);
+  const deckLen = deckArr.length || me.deckCount || 0;
+  $('#viewDeckBtn').textContent = `📚 牌库 (${deckLen}${upCnt ? `·${upCnt}+` : ''})`;
 
   $('#relicsRow').innerHTML = me.relics.map(rid => {
     const r = getRelic(rid);
     return `<span class="relic-chip clickable" data-rid="${rid}" title="${r.desc}">${r.ico} ${r.name}</span>`;
   }).join('') + (me.debt > 0 ? `<span class="debt-badge">💳 债¥${fmt(me.debt)}</span>` : '');
 
-  const can = S.phase === 'human';
-  $('#handDock').innerHTML = me.hand.map((inst, idx) => {
-    const c = cardSpec(inst);
+  const can = onlineMode
+    ? (S.phase === 'human' && S.turn === seat && !S.over)
+    : (S.phase === 'human');
+  const handArr = Array.isArray(me.hand) ? me.hand : [];
+  $('#handDock').innerHTML = handArr.map((inst, idx) => {
+    const c = inst.displayName ? inst : cardSpec(inst);
     const dis = !can || me.energy < c.cost;
     const typeCol = c.kind === 'move' ? '#2563eb' : (c.isAttack ? '#ef4444' : '#10b981');
     const typeLbl = c.kind === 'move' ? '移动' : (c.isAttack ? '破坏' : '策略');
@@ -191,10 +233,67 @@ function renderHUD() {
   const rb = $('#rollBtn');
   rb.disabled = !can;
   rb.classList.toggle('ready', can);
+
+  const autoBtn = $('#autoPlayBtn');
+  if (autoBtn) {
+    autoBtn.style.display = onlineMode ? '' : 'none';
+    const isAuto = Boolean(onlineMeta?.autoPlayBySeat?.[seat]);
+    autoBtn.classList.toggle('active-auto', isAuto);
+    autoBtn.textContent = isAuto ? '🤖 取消托管' : '🤖 托管';
+  }
+  $('#emoteBtn').style.display = onlineMode ? '' : 'none';
+  $('#turnTimer').style.display = (onlineMode && onlineMeta?.deadlineMs && !S.over) ? '' : 'none';
+
   scene3d.updateBeacons();
 }
 
-// ---------- BACKEND SYNC (Profile, Cloud Save, Leaderboard, WS Lobby) ----------
+// Live turn countdown ticker for Online PVP
+setInterval(() => {
+  const el = $('#turnTimer');
+  if (!el || !onlineMode || !onlineMeta?.deadlineMs || !S || S.over) return;
+  const now = gameSocket ? gameSocket.serverNow() : Date.now();
+  const left = Math.max(0, Math.ceil((onlineMeta.deadlineMs - now) / 1000));
+  el.textContent = `⏱️ ${left}s`;
+  el.classList.toggle('urgent', left <= 12);
+}, 250);
+
+// ---------- ACCOUNT & AUTHENTICATED BACKEND SYNC ----------
+function applyUserUI(user, hasSave = false, saveMeta = null) {
+  currentUser = user;
+  if (user) {
+    playerName = user.nickname;
+    localStorage.setItem('rr_player_name', playerName);
+    $('#playerNameDisplay').textContent = user.nickname;
+    $('#profileStat').textContent = `🏆${user.wins}胜 · 💎${user.diamonds}`;
+    const badge = $('#authBadge');
+    badge.textContent = user.authType === 'account' ? '正式账号' : '访客';
+    badge.className = `auth-badge ${user.authType === 'account' ? 'account' : 'guest'}`;
+  }
+  const resumeBtn = $('#resumeSaveBtn');
+  if (hasSave && saveMeta) {
+    resumeBtn.style.display = '';
+    resumeBtn.textContent = `📂 续玩 (第${saveMeta.round}轮)`;
+  } else {
+    resumeBtn.style.display = 'none';
+  }
+}
+
+function ensureSocketConnected() {
+  if (!backendOnline || !getToken()) return;
+  if (!gameSocket) {
+    gameSocket = createGameSocket({
+      onMessage: handleSocketMessage,
+      onStatus: st => {
+        const dot = $('#serverDot');
+        if (!backendOnline) return;
+        if (st === 'connected') { dot.textContent = '● 在线联机'; dot.className = 'server-dot online'; }
+        else if (st === 'reconnecting') { dot.textContent = '● 重连中…'; dot.className = 'server-dot'; }
+      }
+    });
+  }
+  gameSocket.connect();
+}
+
 async function syncBackendProfile() {
   const dot = $('#serverDot');
   try {
@@ -202,15 +301,22 @@ async function syncBackendProfile() {
     backendOnline = true;
     dot.textContent = '● 在线服务';
     dot.className = 'server-dot online';
-    const data = await api.getProfile(playerName);
-    $('#profileStat').textContent = `🏆${data.profile.wins}胜 · 💎${data.profile.diamonds}`;
-    const resumeBtn = $('#resumeSaveBtn');
-    if (data.hasSave) {
-      resumeBtn.style.display = '';
-      resumeBtn.textContent = `📂 续玩 (第${data.saveMeta.round}轮)`;
-    } else {
-      resumeBtn.style.display = 'none';
+
+    let meData = null;
+    if (getToken()) {
+      try {
+        meData = await api.authMe();
+      } catch {
+        setToken('');
+      }
     }
+    if (!meData) {
+      const created = await api.authGuest(playerName);
+      setToken(created.token);
+      meData = { user: created.user, hasSave: false, saveMeta: null };
+    }
+    applyUserUI(meData.user, meData.hasSave, meData.saveMeta);
+    ensureSocketConnected();
   } catch {
     backendOnline = false;
     dot.textContent = '● 单机离线';
@@ -220,6 +326,7 @@ async function syncBackendProfile() {
 }
 
 async function saveToCloud() {
+  if (onlineMode) return toast('联机对局由服务端实时托管，断线刷新可自动恢复！');
   if (!backendOnline) return toast('当前为离线模式，无法使用云存档');
   if (!S || S.over) return;
   try {
@@ -231,7 +338,7 @@ async function saveToCloud() {
       tiles: S.tiles,
       players: S.players
     };
-    const res = await api.saveCloud(playerName, snapshot);
+    const res = await api.saveCloud(snapshot);
     sfx.coin();
     toast(`💾 云存档已保存（第 ${res.round} 回合）`);
   } catch (e) {
@@ -241,11 +348,12 @@ async function saveToCloud() {
 
 async function resumeFromCloud() {
   try {
-    const slot = await api.loadCloud(playerName);
+    const slot = await api.loadCloud();
     const snap = slot.snapshot;
     const wi = WORLDS.findIndex(w => w.id === snap.worldId);
     if (wi >= 0) { worldIdx = wi; applyWorldUI(); }
     difficulty = snap.difficulty || 'casual';
+    onlineMode = false;
     GEN++;
     scene3d.setInMatch(true);
     $('#titleScreen').classList.add('hidden');
@@ -274,21 +382,155 @@ async function resumeFromCloud() {
   }
 }
 
+// ---------- ACCOUNT MODAL (Profile / Register-Upgrade / Login / My Matches) ----------
+async function openAccountModal(initialTab = 'profile') {
+  if (!backendOnline) return toast('当前为离线模式，暂不可管理在线账号');
+  let tab = initialTab;
+  let matchesCache = null;
+
+  const render = async () => {
+    const m = $('#modal');
+    const u = currentUser || { nickname: playerName, authType: 'guest', wins: 0, games: 0, diamonds: 120, bestWorth: 0 };
+    const isGuest = u.authType !== 'account';
+    let content = '';
+
+    if (tab === 'profile') {
+      const wr = u.games ? Math.round((u.wins / u.games) * 100) : 0;
+      content = `
+        <div class="rk"><span>身份状态</span><span style="color:${isGuest ? '#fde68a' : '#86efac'}">${isGuest ? '🟡 访客（建议绑定正式账号防丢数据）' : `🟢 正式账号 (${u.email})`}</span></div>
+        <div class="rk"><span>生涯战绩</span><span style="color:#ffd426">${u.wins} 胜 / ${u.games} 局（胜率 ${wr}%）</span></div>
+        <div class="rk"><span>最高资产 & 钻石</span><span style="color:#45e5ff">¥${fmt(u.bestWorth || 0)} · 💎${u.diamonds}</span></div>
+        <div class="form-field" style="margin-top:10px">
+          <label>修改游戏昵称</label>
+          <div class="lobby-input-row" style="margin:0">
+            <input id="acctNickInput" class="form-input" style="flex:1" maxlength="16" value="${u.nickname}" />
+            <button class="btn cyan" id="saveNickBtn" style="flex:none;padding:0 14px">保存昵称</button>
+          </div>
+        </div>
+        <div class="form-err" id="acctErr"></div>
+        <div class="mbtns" style="padding:6px 0 4px">
+          ${isGuest
+            ? `<button class="btn primary" id="goBindBtn">🔐 升级为正式账号（保留战绩）</button>`
+            : `<button class="btn" id="logoutBtn">退出登录（切回访客）</button>`}
+          <button class="btn" id="closeAcctBtn">关闭</button>
+        </div>`;
+    } else if (tab === 'auth') {
+      content = `
+        <div class="muted center" style="margin-bottom:8px">${isGuest ? '绑定邮箱密码后，当前访客的胜场、钻石与云存档将完整保留！' : '登录其他已有账号或注册新账号'}</div>
+        <div class="form-field"><label>邮箱</label><input id="authEmail" class="form-input" type="email" placeholder="example@qq.com" /></div>
+        <div class="form-field"><label>密码（至少 6 位）</label><input id="authPass" class="form-input" type="password" placeholder="请输入密码" /></div>
+        <div class="form-field"><label>昵称（注册时使用）</label><input id="authNick" class="form-input" maxlength="16" value="${u.nickname}" /></div>
+        <div class="form-err" id="acctErr"></div>
+        <div class="mbtns" style="padding:6px 0 4px">
+          <button class="btn primary" id="doRegisterBtn">${isGuest ? '✨ 绑定注册' : '✨ 注册新号'}</button>
+          <button class="btn green" id="doLoginBtn">🔑 直接登录</button>
+          <button class="btn" id="closeAcctBtn">关闭</button>
+        </div>`;
+    } else {
+      if (!matchesCache) {
+        try { matchesCache = (await api.myMatches(15)).matches || []; } catch { matchesCache = []; }
+      }
+      const listHtml = matchesCache.length
+        ? matchesCache.map(r => `<div class="rk">
+            <span>${r.win ? '🏆' : '💥'} ${r.mode === 'pvp' ? '🌐联机' : '🎯单机'} · ${r.rounds}轮</span>
+            <span style="color:#ffd426">¥${fmt(r.netWorth)} (${r.deckSize}卡/${r.upgradedCount}+)</span>
+          </div>`).join('')
+        : `<div class="center muted" style="padding:20px 0">还没有对局记录，快去打一局吧！</div>`;
+      content = `<div style="max-height:260px;overflow-y:auto">${listHtml}</div>
+        <div class="mbtns" style="padding:8px 0 4px"><button class="btn primary" id="closeAcctBtn">关闭</button></div>`;
+    }
+
+    m.innerHTML = `<div class="mhead" style="--mc:#1e3a8a;--mcl:#2563eb">👤 账号与战绩中心</div>
+      <div class="mbody">
+        <div class="auth-tabs">
+          <button class="auth-tab ${tab === 'profile' ? 'active' : ''}" data-atab="profile">👤 资料</button>
+          <button class="auth-tab ${tab === 'auth' ? 'active' : ''}" data-atab="auth">🔐 注册/登录</button>
+          <button class="auth-tab ${tab === 'matches' ? 'active' : ''}" data-atab="matches">📜 我的战绩</button>
+        </div>
+        ${content}
+      </div>`;
+    $('#mask').classList.add('show');
+
+    m.querySelectorAll('[data-atab]').forEach(b => b.onclick = () => { tab = b.dataset.atab; render(); });
+    const closeBtn = $('#closeAcctBtn');
+    if (closeBtn) closeBtn.onclick = () => $('#mask').classList.remove('show');
+    const goBind = $('#goBindBtn');
+    if (goBind) goBind.onclick = () => { tab = 'auth'; render(); };
+
+    const saveNick = $('#saveNickBtn');
+    if (saveNick) saveNick.onclick = async () => {
+      try {
+        const res = await api.updateProfile($('#acctNickInput').value);
+        applyUserUI(res.user);
+        toast(`✅ 昵称已更新为 ${res.user.nickname}`);
+        render();
+      } catch (e) { $('#acctErr').textContent = e.message; }
+    };
+
+    const doReg = $('#doRegisterBtn');
+    if (doReg) doReg.onclick = async () => {
+      try {
+        const res = await api.authRegister({
+          email: $('#authEmail').value,
+          password: $('#authPass').value,
+          nickname: $('#authNick').value
+        });
+        setToken(res.token);
+        applyUserUI(res.user);
+        if (gameSocket) gameSocket.reconnectWithNewToken();
+        toast(`🎉 注册成功！欢迎 ${res.user.nickname}`);
+        tab = 'profile';
+        await syncBackendProfile();
+        render();
+      } catch (e) { $('#acctErr').textContent = e.message; }
+    };
+
+    const doLog = $('#doLoginBtn');
+    if (doLog) doLog.onclick = async () => {
+      try {
+        const res = await api.authLogin({
+          email: $('#authEmail').value,
+          password: $('#authPass').value
+        });
+        setToken(res.token);
+        applyUserUI(res.user);
+        if (gameSocket) gameSocket.reconnectWithNewToken();
+        toast(`🔑 登录成功！欢迎回来，${res.user.nickname}`);
+        tab = 'profile';
+        matchesCache = null;
+        await syncBackendProfile();
+        render();
+      } catch (e) { $('#acctErr').textContent = e.message; }
+    };
+
+    const logoutBtn = $('#logoutBtn');
+    if (logoutBtn) logoutBtn.onclick = async () => {
+      setToken('');
+      if (gameSocket) gameSocket.disconnect();
+      await syncBackendProfile();
+      toast('已切换回新访客身份');
+      $('#mask').classList.remove('show');
+    };
+  };
+
+  render();
+}
+
 async function openLeaderboardModal() {
-  if (!backendOnline) return toast('后端未连接，启动 npm run dev 后可查看全服排行榜');
+  if (!backendOnline) return toast('后端未连接，暂不可查看全服排行榜');
   try {
     const data = await api.getLeaderboard(12);
-    const rows = data.recentMatches.length
-      ? data.recentMatches.map((m, i) => `
+    const playersHtml = data.topPlayers?.length
+      ? data.topPlayers.map((p, i) => `
         <div class="rk">
-          <span>#${i + 1} ${m.win ? '🏆' : '💥'} ${m.playerName} · ${m.rounds}轮</span>
-          <span style="color:#ffd426">¥${fmt(m.netWorth)} (${m.deckSize}卡/${m.upgradedCount}+)</span>
+          <span>#${i + 1} ${p.authType === 'account' ? '🟢' : '🟡'} ${p.name} · ${p.wins}胜/${p.games}局 (${p.winRate}%)</span>
+          <span style="color:#ffd426">最高¥${fmt(p.bestWorth)}</span>
         </div>`).join('')
-      : `<div class="center muted" style="padding:18px 0">暂无对局记录，快打完一局冲榜吧！</div>`;
+      : `<div class="center muted" style="padding:18px 0">暂无上榜玩家，打完一局即可冲榜！</div>`;
     await modal({
-      title: '🏆 富豪排行榜（后端持久化战绩）',
+      title: '🏆 富豪排行榜（SQLite 全服持久化）',
       color: '#b45309',
-      body: `<div style="max-height:300px;overflow-y:auto">${rows}</div>`,
+      body: `<div style="max-height:300px;overflow-y:auto">${playersHtml}</div>`,
       buttons: [{ label: '关闭', kind: 'primary', v: 'x' }]
     });
   } catch (e) {
@@ -296,78 +538,461 @@ async function openLeaderboardModal() {
   }
 }
 
+// ---------- RUMMIKUB-STYLE MULTIPLAYER LOBBY & REAL-TIME PVP ----------
 function openLobbyModal() {
-  if (!backendOnline) return toast('后端未连接，请先启动后端服务');
-  if (activeRoomSock) { activeRoomSock.close(); activeRoomSock = null; }
+  if (!backendOnline) return toast('后端未连接，无法进入联机大厅');
+  ensureSocketConnected();
+  lobbyOpen = true;
+  if (gameSocket?.isConnected()) gameSocket.send(WS_CLIENT.ROOM_LIST);
+  renderLobbyModal();
+}
 
-  let myClientId = null;
-  let currentRoom = null;
-  const chatLines = [];
+function renderLobbyModal() {
+  if (!lobbyOpen) return;
+  const m = $('#modal');
+  const myId = currentUser?.id;
 
-  const renderLobby = () => {
-    const m = $('#modal');
-    const body = !currentRoom
-      ? `<div class="muted center">通过 WebSocket 实时创建或加入好友联机房间</div>
-         <div class="lobby-input-row">
-           <input id="roomCodeInput" class="lobby-input" maxlength="6" placeholder="输入 6 位房间码" />
-           <button class="btn cyan" id="joinRoomBtn" style="flex:none;padding:0 16px">加入房间</button>
-         </div>
-         <div class="mbtns" style="padding:8px 0 4px">
-           <button class="btn primary" id="createRoomBtn">✨ 创建联机房间</button>
-           <button class="btn" id="closeLobbyBtn">返回</button>
-         </div>`
-      : `<div class="center" style="font-size:16px;font-weight:900;color:#ffd426">房间码：${currentRoom.code}</div>
-         <div class="muted center" style="margin:4px 0 8px">地图：${WORLDS.find(w => w.id === currentRoom.worldId)?.name || '落日海港'} · 人数 ${currentRoom.members.length}/4</div>
-         ${currentRoom.members.map(mb => `<div class="rk"><span>${mb.id === currentRoom.hostId ? '👑 ' : '👤 '}${mb.name}</span><span style="color:${mb.ready ? '#4ade80' : '#94a3b8'}">${mb.ready ? '已准备' : '未准备'}</span></div>`).join('')}
-         <div class="chat-box" id="lobbyChat">${chatLines.map(l => `<div>${l}</div>`).join('') || '<div class="muted">等待好友加入，发送消息实时同步…</div>'}</div>
-         <div class="lobby-input-row">
-           <input id="chatInput" class="lobby-input" style="text-transform:none" placeholder="发条房间消息…" />
-           <button class="btn cyan" id="sendChatBtn" style="flex:none;padding:0 14px">发送</button>
-         </div>
-         <div class="mbtns" style="padding:6px 0 4px">
-           ${currentRoom.hostId === myClientId
-             ? `<button class="btn primary" id="startRoomBtn">🚀 同步开局</button>`
-             : `<button class="btn green" id="readyRoomBtn">✓ 准备 / 取消</button>`}
-           <button class="btn" id="leaveRoomBtn">离开房间</button>
-         </div>`;
+  let body = '';
+  if (!onlineRoom) {
+    const pubHtml = onlinePublicRooms.length
+      ? onlinePublicRooms.map(r => {
+          const filled = r.seats.filter(Boolean).length;
+          const wName = WORLDS.find(w => w.id === r.worldId)?.name || '落日海港';
+          return `<div class="room-item">
+            <span>🏠 <b>${r.code}</b> · ${wName} · ${filled}/4人</span>
+            <button class="mini-act-btn" data-join-code="${r.code}">加入</button>
+          </div>`;
+        }).join('')
+      : `<div class="muted center" style="padding:10px 0">暂无公开房间，点下方创建一个邀请好友吧！</div>`;
 
-    m.innerHTML = `<div class="mhead" style="--mc:#1d4ed8;--mcl:#3b82f6">🌐 实时 WebSocket 联机大厅</div><div class="mbody">${body}</div>`;
-    $('#mask').classList.add('show');
+    body = `<div class="muted center">2~4 人真人同盘实时联机（空位支持添加 AI 补位 · 断线重连）</div>
+      <div class="lobby-input-row">
+        <input id="roomCodeInput" class="lobby-input" maxlength="6" placeholder="输入 6 位房间码" />
+        <button class="btn cyan" id="joinRoomBtn" style="flex:none;padding:0 16px">加入房间</button>
+      </div>
+      <div class="mbtns" style="padding:4px 0 6px">
+        <button class="btn primary" id="createPubBtn">✨ 创建公开房</button>
+        <button class="btn purple" id="createPrivBtn">🔒 创建私密房</button>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px">
+        <span class="muted">🌐 公开房间列表</span>
+        <button class="mini-act-btn" id="refreshRoomsBtn">刷新</button>
+      </div>
+      <div class="room-list-box">${pubHtml}</div>
+      <div class="mbtns" style="padding:4px 0"><button class="btn" id="closeLobbyBtn">返回</button></div>`;
+  } else {
+    const isHost = onlineRoom.hostId === myId;
+    const wObj = WORLDS.find(w => w.id === onlineRoom.worldId) || WORLDS[0];
+    const diffLabel = { casual: '休闲', normal: '标准', master: '大师' }[onlineRoom.difficulty] || '休闲';
 
-    if (!currentRoom) {
-      $('#createRoomBtn').onclick = () => activeRoomSock.send({ type: 'create_room', name: playerName, worldId: WORLDS[worldIdx].id, difficulty });
-      $('#joinRoomBtn').onclick = () => {
-        const code = ($('#roomCodeInput').value || '').trim().toUpperCase();
-        if (code) activeRoomSock.send({ type: 'join_room', code, name: playerName });
-      };
-      $('#closeLobbyBtn').onclick = () => { if (activeRoomSock) activeRoomSock.close(); $('#mask').classList.remove('show'); };
-    } else {
-      const sendChat = () => {
-        const txt = ($('#chatInput').value || '').trim();
-        if (txt) { activeRoomSock.send({ type: 'chat', text: txt }); $('#chatInput').value = ''; }
-      };
-      $('#sendChatBtn').onclick = sendChat;
-      $('#chatInput').onkeydown = e => { if (e.key === 'Enter') sendChat(); };
-      if ($('#startRoomBtn')) $('#startRoomBtn').onclick = () => activeRoomSock.send({ type: 'start_match' });
-      if ($('#readyRoomBtn')) $('#readyRoomBtn').onclick = () => activeRoomSock.send({ type: 'toggle_ready' });
-      $('#leaveRoomBtn').onclick = () => { activeRoomSock.send({ type: 'leave_room' }); currentRoom = null; renderLobby(); };
+    const seatsHtml = onlineRoom.seats.map((s, idx) => {
+      if (!s) {
+        return `<div class="seat-card">
+          <div class="seat-top"><span class="muted">座位 ${idx + 1} · 空</span></div>
+          <div class="seat-sub"><span>等待好友加入</span>${isHost ? `<button class="mini-act-btn" data-add-ai="1">+ 添加AI</button>` : ''}</div>
+        </div>`;
+      }
+      const isMe = !s.ai && s.userId === myId;
+      const isSeatHost = !s.ai && s.userId === onlineRoom.hostId;
+      const actBtn = isHost && !isSeatHost
+        ? (s.ai
+          ? `<button class="mini-act-btn danger" data-rm-ai="${idx}">移除</button>`
+          : `<button class="mini-act-btn danger" data-kick="${idx}">踢出</button>`)
+        : '';
+      return `<div class="seat-card filled ${isMe ? 'me' : ''}">
+        <div class="seat-top">
+          <span>${CHAR_ICONS[idx % 4]} ${isSeatHost ? '👑' : (s.ai ? '' : '👤')} ${s.name}${isMe ? '(你)' : ''}</span>
+          ${actBtn}
+        </div>
+        <div class="seat-sub">
+          <span style="color:${s.ready ? '#4ade80' : '#fbbf24'}">${s.ready ? '✓ 已准备' : '未准备'}</span>
+          <span>${s.ai ? 'AI 机器人' : (s.online ? '🟢 在线' : '⚪ 离线')}</span>
+        </div>
+      </div>`;
+    }).join('');
+
+    const cfgRow = isHost ? `<div class="cfg-row">
+      <button class="mini-act-btn" id="cfgWorldBtn">地图: ${wObj.emoji}${wObj.name} ↻</button>
+      <button class="mini-act-btn" id="cfgDiffBtn">难度: ${diffLabel} ↻</button>
+      <button class="mini-act-btn" id="cfgVisBtn">${onlineRoom.visibility === 'public' ? '🌐 公开房' : '🔒 私密房'} ↻</button>
+    </div>` : `<div class="muted center" style="margin-bottom:6px">${wObj.emoji}${wObj.name} · ${diffLabel} · ${onlineRoom.visibility === 'public' ? '公开房' : '私密房'}</div>`;
+
+    body = `<div class="center" style="font-size:18px;font-weight:900;color:#ffd426;letter-spacing:2px">房间码：${onlineRoom.code}</div>
+      ${cfgRow}
+      <div class="seat-grid">${seatsHtml}</div>
+      <div class="chat-box" id="lobbyChat">${onlineChatLines.map(l => `<div>${l}</div>`).join('') || '<div class="muted">把 6 位房间码发给好友即可同盘联机！</div>'}</div>
+      <div class="lobby-input-row">
+        <input id="chatInput" class="lobby-input" style="text-transform:none" placeholder="发条房间消息…" />
+        <button class="btn cyan" id="sendChatBtn" style="flex:none;padding:0 14px">发送</button>
+      </div>
+      <div class="mbtns" style="padding:6px 0 4px">
+        ${isHost
+          ? `<button class="btn primary" id="startRoomBtn">🚀 开始联机对局</button>`
+          : `<button class="btn green" id="readyRoomBtn">✓ 准备 / 取消</button>`}
+        <button class="btn" id="leaveRoomBtn">离开房间</button>
+      </div>`;
+  }
+
+  m.innerHTML = `<div class="mhead" style="--mc:#1d4ed8;--mcl:#3b82f6">🌐 实时联机对战大厅</div><div class="mbody">${body}</div>`;
+  $('#mask').classList.add('show');
+
+  if (!onlineRoom) {
+    $('#createPubBtn').onclick = () => gameSocket.send(WS_CLIENT.ROOM_CREATE, { worldId: WORLDS[worldIdx].id, difficulty, visibility: 'public' });
+    $('#createPrivBtn').onclick = () => gameSocket.send(WS_CLIENT.ROOM_CREATE, { worldId: WORLDS[worldIdx].id, difficulty, visibility: 'private' });
+    $('#joinRoomBtn').onclick = () => {
+      const code = ($('#roomCodeInput').value || '').trim().toUpperCase();
+      if (code) gameSocket.send(WS_CLIENT.ROOM_JOIN, { code });
+    };
+    $('#refreshRoomsBtn').onclick = () => gameSocket.send(WS_CLIENT.ROOM_LIST);
+    m.querySelectorAll('[data-join-code]').forEach(b => b.onclick = () => gameSocket.send(WS_CLIENT.ROOM_JOIN, { code: b.dataset.joinCode }));
+    $('#closeLobbyBtn').onclick = () => { lobbyOpen = false; $('#mask').classList.remove('show'); };
+  } else {
+    m.querySelectorAll('[data-add-ai]').forEach(b => b.onclick = () => gameSocket.send(WS_CLIENT.ROOM_ADD_AI));
+    m.querySelectorAll('[data-rm-ai]').forEach(b => b.onclick = () => gameSocket.send(WS_CLIENT.ROOM_REMOVE_AI, { seat: Number(b.dataset.rmAi) }));
+    m.querySelectorAll('[data-kick]').forEach(b => b.onclick = () => gameSocket.send(WS_CLIENT.ROOM_KICK, { seat: Number(b.dataset.kick) }));
+    if ($('#cfgWorldBtn')) $('#cfgWorldBtn').onclick = () => {
+      const curI = WORLDS.findIndex(w => w.id === onlineRoom.worldId);
+      const nextW = WORLDS[(curI + 1) % WORLDS.length];
+      gameSocket.send(WS_CLIENT.ROOM_CONFIG, { worldId: nextW.id });
+    };
+    if ($('#cfgDiffBtn')) $('#cfgDiffBtn').onclick = () => {
+      const order = ['casual', 'normal', 'master'];
+      const nextD = order[(order.indexOf(onlineRoom.difficulty) + 1) % order.length];
+      gameSocket.send(WS_CLIENT.ROOM_CONFIG, { difficulty: nextD });
+    };
+    if ($('#cfgVisBtn')) $('#cfgVisBtn').onclick = () => {
+      gameSocket.send(WS_CLIENT.ROOM_CONFIG, { visibility: onlineRoom.visibility === 'public' ? 'private' : 'public' });
+    };
+    const sendChat = () => {
+      const txt = ($('#chatInput').value || '').trim();
+      if (txt) { gameSocket.send(WS_CLIENT.ROOM_CHAT, { text: txt }); $('#chatInput').value = ''; }
+    };
+    $('#sendChatBtn').onclick = sendChat;
+    $('#chatInput').onkeydown = e => { if (e.key === 'Enter') sendChat(); };
+    if ($('#startRoomBtn')) $('#startRoomBtn').onclick = () => gameSocket.send(WS_CLIENT.ROOM_START, { quickMode: false });
+    if ($('#readyRoomBtn')) $('#readyRoomBtn').onclick = () => gameSocket.send(WS_CLIENT.ROOM_READY);
+    $('#leaveRoomBtn').onclick = () => {
+      gameSocket.send(WS_CLIENT.ROOM_LEAVE);
+      onlineRoom = null;
+      onlineChatLines = [];
+      renderLobbyModal();
+    };
+    const box = $('#lobbyChat');
+    if (box) box.scrollTop = box.scrollHeight;
+  }
+}
+
+function handleSocketMessage(msg) {
+  const { type, payload } = msg;
+  if (type === WS_SERVER.WELCOME) {
+    onlinePublicRooms = payload.rooms || [];
+    if (lobbyOpen && !onlineRoom) renderLobbyModal();
+  } else if (type === WS_SERVER.ROOMS_LIST) {
+    onlinePublicRooms = payload.rooms || [];
+    if (lobbyOpen && !onlineRoom) renderLobbyModal();
+  } else if (type === WS_SERVER.ROOM_STATE) {
+    onlineRoom = payload;
+    if (payload.status === ROOM_STATUS.WAITING) {
+      if (onlineMode) {
+        // Returned to waiting room via Rematch
+        onlineMode = false;
+        activePromptId = null;
+        starterPromptShown = false;
+        hideDiceOverlay(0);
+        $('#hudShell').classList.remove('visible');
+        $('#titleScreen').classList.remove('hidden');
+        $('#viewDeckBtn').style.display = 'none';
+        $('#saveCloudBtn').style.display = 'none';
+        $('#autoPlayBtn').style.display = 'none';
+        $('#emoteBtn').style.display = 'none';
+        scene3d.setInMatch(false);
+        lobbyOpen = true;
+      }
+      if (lobbyOpen) renderLobbyModal();
     }
+  } else if (type === WS_SERVER.ROOM_LEFT) {
+    onlineRoom = null;
+    onlineChatLines = [];
+    if (lobbyOpen) renderLobbyModal();
+  } else if (type === WS_SERVER.ROOM_KICKED) {
+    onlineRoom = null;
+    onlineChatLines = [];
+    toast(`⚠️ ${payload.message || '你已离开房间'}`);
+    if (lobbyOpen) renderLobbyModal();
+  } else if (type === WS_SERVER.ROOM_CHAT) {
+    onlineChatLines.push(`<b>${payload.from}</b>: ${payload.text}`);
+    if (onlineChatLines.length > 40) onlineChatLines.shift();
+    if (lobbyOpen && onlineRoom) renderLobbyModal();
+    else if (onlineMode) toast(`💬 <b>${payload.from}</b>: ${payload.text}`);
+  } else if (type === WS_SERVER.ROOM_EMOTE) {
+    const em = payload.emote;
+    sfx.coin();
+    toast(`${em.emoji} <b>${payload.from}</b>: ${em.text}`);
+    if (onlineMode && S) {
+      const senderP = S.players.find(p => p.userId === payload.userId);
+      if (senderP) floatText(senderP.pos, `${em.emoji} ${em.text}`, 'info');
+    }
+  } else if (type === WS_SERVER.ERROR) {
+    toast(`⚠️ ${payload.message || '操作失败'}`);
+  } else if (type === WS_SERVER.GAME_EVENTS) {
+    const evs = payload.events || [];
+    onlineEventChain = onlineEventChain.then(() => playOnlineEvents(evs)).catch(() => {});
+  } else if (type === WS_SERVER.GAME_SNAPSHOT) {
+    onlineEventChain = onlineEventChain.then(() => applyOnlineSnapshot(payload)).catch(() => {});
+  } else if (type === WS_SERVER.GAME_OVER) {
+    onlineEventChain = onlineEventChain.then(() => showOnlineGameOver(payload)).catch(() => {});
+  }
+}
+
+async function playOnlineEvents(events) {
+  for (const ev of events) {
+    if (!onlineMode) return;
+    if (ev.type === 'dice') {
+      sfx.dice();
+      const faces = ev.faces || [ev.baseRoll || 1];
+      scene3d.setDiceSpin(true, faces[0]);
+      const tick = setInterval(() => {
+        showDiceOverlay(faces.map(() => 1 + rand(6)), `<b style="color:${ev.playerColor || '#ffd426'}">${ev.playerName}</b> 掷骰中…`, 'rolling');
+      }, 85);
+      showDiceOverlay(faces.map(() => 1 + rand(6)), `<b style="color:${ev.playerColor || '#ffd426'}">${ev.playerName}</b> 掷骰中…`, 'rolling');
+      await new Promise(r => setTimeout(r, 560));
+      clearInterval(tick);
+      scene3d.setDiceSpin(false, faces[0]);
+      const lbl = ev.gearBonus
+        ? `<b style="color:${ev.playerColor || '#ffd426'}">${ev.playerName}</b> 掷出 <b>${ev.baseRoll}</b> + 1⚙️ = <b>${ev.total}</b> 步`
+        : (faces.length > 1
+          ? `<b style="color:${ev.playerColor || '#ffd426'}">${ev.playerName}</b> 双骰 <b>${faces[0]}+${faces[1]} = ${ev.total}</b> 步`
+          : `<b style="color:${ev.playerColor || '#ffd426'}">${ev.playerName}</b> 掷出 <b>${ev.total}</b> 点`);
+      showDiceOverlay(faces, lbl, 'landed');
+      await new Promise(r => setTimeout(r, 280));
+      hideDiceOverlay(680);
+    } else if (ev.type === 'move' && S && S.players[ev.seat]) {
+      for (const tileIdx of (ev.path || [])) {
+        if (!onlineMode) return;
+        S.players[ev.seat].pos = tileIdx;
+        sfx.hop();
+        scene3d.syncPlayers(ev.seat);
+        await new Promise(r => setTimeout(r, 145));
+      }
+    } else if (ev.type === 'vfx') {
+      if (ev.kind === 'coins') { sfx.coin(); scene3d.burstCoins(ev.tileIdx, 14); }
+      else if (ev.kind === 'confetti') { sfx.build(); scene3d.burstConfetti(ev.tileIdx, ev.color ? parseInt(String(ev.color).replace('#', ''), 16) : 0xffd426, 18); }
+      else if (ev.kind === 'explosion') { sfx.pay(); scene3d.burstExplosion(ev.tileIdx); }
+      else if (ev.kind === 'portal') { sfx.coin(); scene3d.burstPortal(ev.tileIdx); }
+      else if (ev.kind === 'shield') { sfx.coin(); scene3d.burstShield(ev.tileIdx); }
+      else if (ev.kind === 'pay') { sfx.pay(); if (ev.shake) scene3d.shake(ev.shake); }
+      if (ev.text) floatText(ev.tileIdx, ev.text, ev.textKind || 'info');
+    } else if (ev.type === 'toast') {
+      toast(ev.text);
+    }
+  }
+}
+
+function applyOnlineSnapshot(snap) {
+  const enteringMatch = !onlineMode;
+  onlineMode = true;
+  onlineMySeat = snap.mySeat >= 0 ? snap.mySeat : 0;
+  onlineMeta = snap.meta || null;
+  onlineWaitingPrompt = snap.waitingPrompt || null;
+
+  if (enteringMatch) {
+    GEN++;
+    lobbyOpen = false;
+    activePromptId = null;
+    starterPromptShown = false;
+    const wi = WORLDS.findIndex(w => w.id === snap.worldId);
+    if (wi >= 0) { worldIdx = wi; applyWorldUI(); }
+    difficulty = snap.difficulty || 'casual';
+    scene3d.setInMatch(true);
+    $('#titleScreen').classList.add('hidden');
+    $('#hudShell').classList.add('visible');
+    $('#viewDeckBtn').style.display = '';
+    $('#saveCloudBtn').style.display = 'none';
+    $('#mask').classList.remove('show');
+    hideTip();
+  }
+
+  const prevTiles = S?.tiles || null;
+  const prevCount = S?.players?.length || 0;
+  const preserveTarget = S && S.phase === 'target' && snap.phase === 'action' && snap.turn === onlineMySeat;
+
+  S = {
+    round: snap.round,
+    turn: snap.turn,
+    phase: preserveTarget ? 'target' : (snap.phase === 'action' && snap.turn === onlineMySeat ? 'human' : snap.phase),
+    target: preserveTarget ? S.target : null,
+    targetCardIdx: preserveTarget ? S.targetCardIdx : -1,
+    over: snap.over,
+    hl: snap.hl,
+    tiles: snap.tiles,
+    players: snap.players.map(p => ({ ...p, human: p.id === onlineMySeat }))
   };
+  window.__S = S;
 
-  activeRoomSock = createRoomSocket(ev => {
-    if (ev.type === 'welcome') { myClientId = ev.clientId; renderLobby(); }
-    else if (ev.type === 'room_joined' || ev.type === 'room_update') { currentRoom = ev.room; renderLobby(); }
-    else if (ev.type === 'chat') { chatLines.push(`<b>${ev.from}</b>: ${ev.text}`); renderLobby(); }
-    else if (ev.type === 'error') { toast(`⚠️ ${ev.message}`); }
-    else if (ev.type === 'match_started') {
-      const wi = WORLDS.findIndex(w => w.id === ev.worldId);
-      if (wi >= 0) { worldIdx = wi; applyWorldUI(); }
-      difficulty = ev.difficulty || 'casual';
-      $('#mask').classList.remove('show');
-      toast(`🌐 联机房间 ${ev.room.code} 同步开局！`);
-      startGame(false).catch(onErr);
-    }
+  if (enteringMatch || !prevTiles || prevCount !== S.players.length) {
+    scene3d.buildTiles();
+    scene3d.buildPlayers();
+  } else {
+    S.tiles.forEach((t, i) => {
+      const pt = prevTiles[i];
+      if (!pt || pt.owner !== t.owner || pt.level !== t.level || pt.block !== t.block) {
+        scene3d.updateTile(i, pt.owner !== t.owner || pt.level !== t.level);
+      }
+    });
+  }
+  scene3d.syncPlayers();
+  renderHUD();
+
+  // Starter relic selection modal
+  if (snap.phase === 'pick_starter' && snap.starterChoices && !starterPromptShown) {
+    starterPromptShown = true;
+    showOnlineStarterModal(snap.starterChoices);
+    return;
+  }
+  if (snap.phase !== 'pick_starter') starterPromptShown = false;
+
+  // Interactive prompt modal for active seat
+  if (snap.phase === 'prompt' && snap.prompt && snap.prompt.id !== activePromptId) {
+    activePromptId = snap.prompt.id;
+    showOnlinePromptModal(snap.prompt);
+  } else if (!snap.prompt && activePromptId) {
+    activePromptId = null;
+    if (!lobbyOpen && !snap.over) $('#mask').classList.remove('show');
+  }
+}
+
+async function showOnlineStarterModal(choices) {
+  const v = await modal({
+    title: '🎁 联机开局 · 选择初始遗物',
+    color: '#0369a1',
+    body: `<div class="muted center" style="margin-bottom:9px">所有玩家同时挑选 1 件遗物，选完立刻开始第 1 回合！</div>
+      <div class="pick-grid">${choices.map(r => `<button class="pick-card" data-v="${r.id}" style="--pb:#ffd426;--pt:#ffd426">
+        <span class="pick-ico">${r.ico}</span><span class="pick-name">${r.name}</span>
+        <span class="pick-tag">${r.style}</span><span class="pick-desc">${r.desc}</span></button>`).join('')}</div>`,
+    buttons: [{ label: '随机选一个', v: choices[0].id }]
   });
+  if (onlineMode) gameSocket.send(WS_CLIENT.GAME_ACTION, { kind: 'pick_starter', relicId: v });
+}
+
+async function showOnlinePromptModal(pr) {
+  let v = 'skip';
+  if (pr.kind === 'buy') {
+    v = await modal({
+      title: `🏡 购买【${pr.tileName}】`, color: '#1e3a8a',
+      body: `<div class="deed" style="--zd:${ZONES[pr.zone]}"><div class="deed-top">${pr.tileName}</div><div class="deed-price">¥${fmt(pr.cost)}</div>
+        <table class="rent">${[0, 1, 2, 3].map(l => `<tr><td>${LEVEL_NAMES[l]}</td><td>过路费 ¥${fmt(pr.rents[l])}</td></tr>`).join('')}</table></div>`,
+      buttons: [{ label: '暂不购买', v: 'n' }, { label: `买下 (¥${fmt(pr.cost)})`, kind: 'primary', v: 'y' }]
+    });
+  } else if (pr.kind === 'upgrade') {
+    v = await modal({
+      title: `🏗️ 升级【${pr.tileName}】`, color: '#065f46',
+      body: `<div class="center"><div style="font-size:17px;font-weight:900">${LEVEL_NAMES[pr.level]} → <span style="color:#ffd426">${LEVEL_NAMES[pr.level + 1]}</span></div>
+        <div class="muted" style="margin-top:6px">过路费 ¥${fmt(pr.curRent)} → ¥${fmt(pr.nextRent)}</div>
+        <div class="muted" style="margin-top:6px">升级费用 <b style="color:#ffd426">¥${fmt(pr.cost)}</b></div></div>`,
+      buttons: [{ label: '下次', v: 'n' }, { label: `升级 ¥${fmt(pr.cost)}`, kind: 'green', v: 'y' }]
+    });
+  } else if (pr.kind === 'rent') {
+    v = await modal({
+      title: '💸 支付过路费', color: '#991b1b',
+      body: `<div class="center"><div class="muted">这里是 <b>${pr.ownerName}</b> 的 <b>${pr.tileName}</b>（${LEVEL_NAMES[pr.level]}）</div><div class="big">-¥${fmt(pr.rent)}</div></div>`,
+      buttons: pr.shields > 0
+        ? [{ label: `🛡️ 耗免租盾 (剩${pr.shields})`, kind: 'green', v: 'free' }, { label: '支付', kind: 'primary', v: 'pay' }]
+        : [{ label: '支付', kind: 'primary', v: 'pay' }]
+    });
+  } else if (pr.kind === 'bank') {
+    v = await modal({
+      title: '🏦 信贷银行', color: '#b45309',
+      body: `<div class="center muted">稳健领分红，或加杠杆贷款 ¥3,000 疯狂抢地！<br/>当前贷款：¥${fmt(pr.debt)}</div>`,
+      buttons: [{ label: '领分红 +¥900', kind: 'green', v: 'div' }, { label: '💳 贷款 +¥3,000', kind: 'primary', v: 'loan' }]
+    });
+  } else if (pr.kind === 'draft') {
+    v = await modal({
+      title: pr.title, color: '#0369a1',
+      body: `<div class="muted center" style="margin-bottom:9px">${pr.subtitle}${pr.autoUp ? '（⚒️大师铁砧：自动强化为+！）' : ''}</div>
+        <div class="pick-grid">${pr.choices.map(c => `<button class="pick-card" data-v="${c.id}" style="--pb:${RARITY_COL[c.rarity]};--pt:${RARITY_COL[c.rarity]}">
+          <span class="pick-ico">${c.ico}</span><span class="pick-name">${c.name}${pr.autoUp ? '+' : ''}</span>
+          <span class="pick-tag">⚡${pr.autoUp ? c.upCost : c.cost}</span><span class="pick-desc">${pr.autoUp ? c.upDesc : c.desc}</span></button>`).join('')}</div>`,
+      buttons: [{ label: '跳过', v: 'skip' }]
+    });
+  } else if (pr.kind === 'relic') {
+    v = await modal({
+      title: pr.title, color: '#b45309',
+      body: `<div class="muted center" style="margin-bottom:9px">${pr.subtitle}</div>
+        <div class="pick-grid">${pr.choices.map(r => `<button class="pick-card" data-v="${r.id}" style="--pb:#ffd426;--pt:#ffd426">
+          <span class="pick-ico">${r.ico}</span><span class="pick-name">${r.name}</span>
+          <span class="pick-tag">${r.style}</span><span class="pick-desc">${r.desc}</span></button>`).join('')}</div>`,
+      buttons: [{ label: '跳过', v: 'skip' }]
+    });
+  } else if (pr.kind === 'shop') {
+    v = await modal({
+      title: '🏪 肉鸽构筑商店', color: '#0f766e',
+      body: `<div class="muted center" style="margin-bottom:9px">现金 <b style="color:#ffd426">¥${fmt(pr.cash)}</b></div>
+        <div class="pick-grid">
+          ${pr.cards.map(c => `<button class="pick-card" data-v="c:${c.id}" ${pr.cash < c.price ? 'disabled' : ''} style="--pb:${RARITY_COL[c.rarity]};--pt:${RARITY_COL[c.rarity]}">
+            <span class="pick-ico">${c.ico}</span><span class="pick-name">${c.name}${pr.autoUp ? '+' : ''}</span>
+            <span class="pick-tag">⚡${pr.autoUp ? c.upCost : c.cost}</span><span class="pick-desc">${pr.autoUp ? c.upDesc : c.desc}</span>
+            <span class="pick-price">¥${fmt(c.price)}</span></button>`).join('')}
+          ${pr.relic ? `<button class="pick-card" data-v="r:${pr.relic.id}" ${pr.cash < pr.relic.price ? 'disabled' : ''} style="--pb:#ffd426;--pt:#ffd426">
+            <span class="pick-ico">${pr.relic.ico}</span><span class="pick-name">${pr.relic.name}</span>
+            <span class="pick-tag">${pr.relic.style}</span><span class="pick-desc">${pr.relic.desc}</span>
+            <span class="pick-price">¥${fmt(pr.relic.price)}</span></button>` : ''}
+        </div>`,
+      buttons: [
+        ...(pr.canForge ? [{ label: '⚒️ 锻造 ¥700', kind: 'green', v: 'forge' }] : []),
+        ...(pr.canBurn ? [{ label: '🔥 删牌 ¥600', kind: 'purple', v: 'burn' }] : []),
+        { label: '离开', v: 'skip' }
+      ]
+    });
+  } else if (pr.kind === 'forge') {
+    v = await modal({
+      title: pr.cost ? `⚒️ 锻造升级卡牌（¥${fmt(pr.cost)}）` : '⚒️ 锻造炉 · 免费强化 1 张牌！',
+      color: '#ea580c',
+      body: `<div class="deck-list">${pr.candidates.map(c => `<div class="deck-mini clickable forgeable" data-v="${c.uid}">
+        <span style="font-size:18px">${c.ico}</span><b>${c.name} → <span style="color:#6ee7b7">${c.name}+</span></b>
+        <small>⚡${c.cost}→⚡${c.upCost} · ${c.upDesc}</small></div>`).join('')}</div>`,
+      buttons: [{ label: '取消', v: 'skip' }]
+    });
+  } else if (pr.kind === 'burn') {
+    v = await modal({
+      title: `🔥 焚毁精简卡组（¥${fmt(pr.cost)}）`, color: '#be123c',
+      body: `<div class="deck-list">${pr.candidates.map(c => `<div class="deck-mini clickable burnable" data-v="${c.uid}">
+        <span style="font-size:18px">${c.ico}</span><b>${c.displayName} (⚡${c.cost})</b><small>${c.desc}</small></div>`).join('')}</div>`,
+      buttons: [{ label: '取消', v: 'skip' }]
+    });
+  }
+  if (onlineMode && activePromptId === pr.id) {
+    gameSocket.send(WS_CLIENT.GAME_ACTION, { kind: 'respond', promptId: pr.id, choice: v });
+  }
+}
+
+async function showOnlineGameOver(payload) {
+  const rk = payload.ranking || [];
+  const meRow = rk.find(r => r.id === onlineMySeat);
+  const win = Boolean(meRow?.win);
+  if (win) sfx.win();
+  syncBackendProfile();
+
+  const isHost = onlineRoom && onlineRoom.hostId === currentUser?.id;
+  const v = await modal({
+    title: win ? '🏆 联机夺冠 · 你赢啦！' : '💥 联机对局结束',
+    color: win ? '#d97706' : '#1e3a8a',
+    body: `<div class="muted center" style="margin-bottom:10px">共 ${payload.rounds} 回合 · 战绩与钻石奖励已自动写入 SQLite！</div>
+      ${rk.map(r => `<div class="rk">
+        <span>#${r.rank} ${CHAR_ICONS[r.id % 4]} ${r.name}${r.id === onlineMySeat ? '(你)' : ''}</span>
+        <span style="color:#ffd426">${r.dead ? '破产' : '¥' + fmt(r.worth)}</span>
+      </div>`).join('')}`,
+    buttons: [
+      ...(isHost ? [{ label: '🔄 返回房间再来一局', kind: 'primary', v: 'rematch' }] : []),
+      { label: '离开房间返回标题', v: 'leave' }
+    ]
+  });
+  if (v === 'rematch' && isHost) {
+    gameSocket.send(WS_CLIENT.ROOM_REMATCH);
+  } else {
+    if (gameSocket?.isConnected()) gameSocket.send(WS_CLIENT.ROOM_LEAVE);
+    onlineRoom = null;
+    backToTitle();
+  }
 }
 
 // ---------- MATCH SETUP & GAME LOOP ----------
@@ -485,13 +1110,17 @@ async function forgeUpgradeModal(p, cost = 0) {
 }
 
 async function showDeckModal(burnMode = false) {
-  const me = S.players[0];
+  const me = S.players[mySeatIdx()] || S.players[0];
+  const deckArr = Array.isArray(me.deck) ? me.deck : [];
+  const drawCnt = Array.isArray(me.draw) ? me.draw.length : (me.drawCount ?? 0);
+  const handCnt = Array.isArray(me.hand) ? me.hand.length : (me.handCount ?? 0);
+  const discCnt = Array.isArray(me.discard) ? me.discard.length : (me.discardCount ?? 0);
   const v = await modal({
-    title: burnMode ? '🔥 焚毁精简卡组（¥600）' : `📚 我的肉鸽牌库（${me.deck.length}张）`,
+    title: burnMode ? '🔥 焚毁精简卡组（¥600）' : `📚 我的肉鸽牌库（${deckArr.length}张）`,
     color: burnMode ? '#be123c' : '#3730a3',
-    body: `<div class="muted center" style="margin-bottom:8px">${burnMode ? '点击永久移除 1 张弱牌，提高核心连招概率' : `抽牌堆 ${me.draw.length} · 手牌 ${me.hand.length} · 弃牌堆 ${me.discard.length}`}</div>
-      <div class="deck-list">${me.deck.map(inst => {
-        const c = cardSpec(inst);
+    body: `<div class="muted center" style="margin-bottom:8px">${burnMode ? '点击永久移除 1 张弱牌，提高核心连招概率' : `抽牌堆 ${drawCnt} · 手牌 ${handCnt} · 弃牌堆 ${discCnt}`}</div>
+      <div class="deck-list">${deckArr.map(inst => {
+        const c = inst.displayName ? inst : cardSpec(inst);
         return `<div class="deck-mini ${c.up ? 'is-up' : ''} ${burnMode ? 'clickable burnable' : ''}" ${burnMode ? `data-v="${inst.uid}"` : ''}>
           <span style="font-size:18px">${c.ico}</span>
           <b>${c.displayName} (⚡${c.cost})</b>
@@ -500,7 +1129,7 @@ async function showDeckModal(burnMode = false) {
       }).join('')}</div>`,
     buttons: [{ label: '关闭', v: 'x' }]
   });
-  if (burnMode && v !== 'x' && me.cash >= 600 && me.deck.length > 4) {
+  if (!onlineMode && burnMode && v !== 'x' && me.cash >= 600 && me.deck.length > 4) {
     me.cash -= 600;
     const rm = removeCardInstance(me, +v);
     if (rm) toast(`🔥 已移除 ${CARDS_DB[rm.id].name}！`);
@@ -915,10 +1544,10 @@ async function finish() {
   const win = !me.dead;
   if (win) sfx.win();
 
-  // Submit match result to backend leaderboard
+  // Submit match result to backend leaderboard (authenticated user)
   if (backendOnline) {
     api.submitMatch({
-      playerName,
+      mode: 'solo',
       win,
       rounds: S.round,
       netWorth: worth(me),
@@ -928,7 +1557,7 @@ async function finish() {
       deckSize: me.deck.length,
       upgradedCount: me.deck.filter(c => c.up).length
     }).then(() => syncBackendProfile()).catch(() => {});
-    api.deleteCloud(playerName).catch(() => {});
+    api.deleteCloud().catch(() => {});
   }
 
   const rk = [...S.players].sort((a, b) => (a.dead - b.dead) || (a.dead ? b.outAt - a.outAt : worth(b) - worth(a)));
@@ -943,14 +1572,17 @@ async function finish() {
   else backToTitle();
 }
 
-// ---------- HUMAN CARD PLAY ----------
+// ---------- HUMAN CARD PLAY (SOLO + ONLINE PVP) ----------
 function validTarget(kind, t) {
-  if (kind === 'block') return t.i !== 0 && !t.block && !S.players.some(p => !p.dead && p.pos === t.i);
-  if (kind === 'demolish') return t.type === 'p' && t.owner > 0 && t.level > 0;
-  if (kind === 'free_up') return t.type === 'p' && t.owner === 0 && t.level < 3;
+  const seat = mySeatIdx();
+  const me = S.players[seat];
+  if (!me || !t) return false;
+  if (kind === 'block') return t.i !== 0 && !t.block && (onlineMode || !S.players.some(p => !p.dead && p.pos === t.i));
+  if (kind === 'demolish') return t.type === 'p' && t.owner >= 0 && t.owner !== seat && t.level > 0;
+  if (kind === 'free_up') return t.type === 'p' && t.owner === seat && t.level < 3;
   if (kind === 'takeover') {
-    const inst = S.players[0].hand[S.targetCardIdx];
-    return t.type === 'p' && t.owner > 0 && t.level <= (inst && inst.up ? 2 : 1) && S.players[0].cash >= Math.round(t.price * (inst && inst.up ? 1 : 1.2));
+    const inst = me.hand?.[S.targetCardIdx];
+    return t.type === 'p' && t.owner >= 0 && t.owner !== seat && t.level <= (inst && inst.up ? 2 : 1) && me.cash >= Math.round(t.price * (inst && inst.up ? 1 : 1.2));
   }
   return false;
 }
@@ -965,11 +1597,12 @@ function consumeHandCard(p, handIdx) {
 }
 
 async function playHandCard(handIdx) {
-  const p = S.players[0];
-  if (S.phase !== 'human') return;
-  const inst = p.hand[handIdx];
+  const seat = mySeatIdx();
+  const p = S.players[seat];
+  if (!p || S.phase !== 'human' || (onlineMode && S.turn !== seat)) return;
+  const inst = p.hand?.[handIdx];
   if (!inst) return;
-  const c = cardSpec(inst);
+  const c = inst.displayName ? inst : cardSpec(inst);
   if (p.energy < c.cost) return;
 
   if (c.id === 'block' || c.id === 'demolish' || c.id === 'free_up' || c.id === 'takeover') {
@@ -988,8 +1621,18 @@ async function playHandCard(handIdx) {
       buttons: [{ label: '取消', v: 'x' }]
     });
     if (v === 'x' || S.phase !== 'human') return;
+    if (onlineMode) {
+      gameSocket.send(WS_CLIENT.GAME_ACTION, { kind: 'play_card', handIdx, steps: +v });
+      return;
+    }
     consumeHandCard(p, handIdx);
     return rollAndMove(p, +v, true).catch(onErr);
+  }
+
+  if (onlineMode) {
+    sfx.coin();
+    gameSocket.send(WS_CLIENT.GAME_ACTION, { kind: 'play_card', handIdx });
+    return;
   }
 
   consumeHandCard(p, handIdx);
@@ -1046,8 +1689,15 @@ async function playHandCard(handIdx) {
 
 function onTileClick(i) {
   if (S.phase !== 'target') return;
-  const t = S.tiles[i], p = S.players[0];
+  const t = S.tiles[i];
   if (!validTarget(S.target, t)) return toast('不能选这个格子');
+  if (onlineMode) {
+    const idx = S.targetCardIdx;
+    cancelTarget();
+    gameSocket.send(WS_CLIENT.GAME_ACTION, { kind: 'play_card', handIdx: idx, targetIdx: i });
+    return;
+  }
+  const p = S.players[0];
   const kind = S.target, c = consumeHandCard(p, S.targetCardIdx);
   if (kind === 'block') { t.block = true; if (c.up) p.cash += 350; scene3d.updateTile(i); floatText(i, '🚧 路障!', 'info'); toast(`🚧 在 ${t.name} 放了路障`); }
   else if (kind === 'demolish') { t.level = Math.max(0, t.level - (c.up ? 2 : 1)); scene3d.updateTile(i); scene3d.burstExplosion(i); floatText(i, '💣 拆毁!', 'loss'); triggerSharkRelic(p); sfx.pay(); toast(`💣 拆毁 ${t.name} 建筑！`); }
@@ -1070,26 +1720,35 @@ function applyWorldUI() {
 }
 
 function backToTitle() {
+  if (onlineMode && gameSocket?.isConnected()) {
+    gameSocket.send(WS_CLIENT.ROOM_LEAVE);
+  }
+  onlineMode = false;
+  onlineRoom = null;
+  onlineMeta = null;
+  onlineWaitingPrompt = null;
+  activePromptId = null;
+  starterPromptShown = false;
+  lobbyOpen = false;
   GEN++;
   hideDiceOverlay(0);
   scene3d.setDiceSpin(false, 1);
   scene3d.setInMatch(false);
   $('#mask').classList.remove('show');
+  $('#emotePopover').classList.remove('show');
   $('#hudShell').classList.remove('visible');
   $('#titleScreen').classList.remove('hidden');
   $('#viewDeckBtn').style.display = 'none';
   $('#saveCloudBtn').style.display = 'none';
+  $('#autoPlayBtn').style.display = 'none';
+  $('#emoteBtn').style.display = 'none';
+  $('#turnTimer').style.display = 'none';
   setupEmptyState();
   syncBackendProfile();
 }
 
 // ---------- GLOBAL BINDINGS ----------
-$('#playerNameInput').addEventListener('change', e => {
-  playerName = (e.target.value || '小福').trim().slice(0, 16) || '小福';
-  e.target.value = playerName;
-  localStorage.setItem('rr_player_name', playerName);
-  syncBackendProfile();
-});
+$('#accountBtn').onclick = () => openAccountModal('profile');
 $('#prevMapBtn').onclick = () => { worldIdx = (worldIdx + WORLDS.length - 1) % WORLDS.length; applyWorldUI(); };
 $('#nextMapBtn').onclick = () => { worldIdx = (worldIdx + 1) % WORLDS.length; applyWorldUI(); };
 document.querySelectorAll('[data-diff]').forEach(b => b.onclick = () => {
@@ -1097,17 +1756,45 @@ document.querySelectorAll('[data-diff]').forEach(b => b.onclick = () => {
   document.querySelectorAll('[data-diff]').forEach(x => x.classList.toggle('active', x === b));
 });
 
-$('#startRogueBtn').onclick = () => startGame(false).catch(onErr);
-$('#startQuickBtn').onclick = () => startGame(true).catch(onErr);
+$('#startRogueBtn').onclick = () => { onlineMode = false; startGame(false).catch(onErr); };
+$('#startQuickBtn').onclick = () => { onlineMode = false; startGame(true).catch(onErr); };
 $('#resumeSaveBtn').onclick = () => resumeFromCloud();
 $('#leaderboardBtn').onclick = () => openLeaderboardModal();
 $('#lobbyBtn').onclick = () => openLobbyModal();
 $('#saveCloudBtn').onclick = () => saveToCloud();
+$('#autoPlayBtn').onclick = () => {
+  if (onlineMode && gameSocket?.isConnected()) gameSocket.send(WS_CLIENT.ROOM_AUTOPLAY);
+};
 
-$('#rollBtn').onclick = () => { if (S.phase === 'human') rollAndMove(S.players[0], null, true).catch(onErr); };
+// Quick Emote Popover
+$('#emotePopover').innerHTML = QUICK_EMOTES.map(e =>
+  `<button class="emote-item" data-eid="${e.id}">${e.emoji} ${e.text}</button>`
+).join('');
+$('#emoteBtn').onclick = () => $('#emotePopover').classList.toggle('show');
+$('#emotePopover').onclick = e => {
+  const btn = e.target.closest('[data-eid]');
+  if (!btn) return;
+  $('#emotePopover').classList.remove('show');
+  if (onlineMode && gameSocket?.isConnected()) {
+    gameSocket.send(WS_CLIENT.ROOM_EMOTE, { emoteId: btn.dataset.eid });
+  }
+};
+
+function triggerRoll() {
+  if (!S || S.phase !== 'human') return;
+  if (onlineMode) {
+    if (S.turn === onlineMySeat && gameSocket?.isConnected()) {
+      gameSocket.send(WS_CLIENT.GAME_ACTION, { kind: 'roll' });
+    }
+    return;
+  }
+  rollAndMove(S.players[0], null, true).catch(onErr);
+}
+
+$('#rollBtn').onclick = triggerRoll;
 $('#handDock').onclick = e => { const b = e.target.closest('[data-hidx]'); if (b && !b.disabled) playHandCard(+b.dataset.hidx).catch(onErr); };
 $('#tipCancel').onclick = cancelTarget;
-$('#viewDeckBtn').onclick = () => { if (S && S.phase === 'human') showDeckModal(false); };
+$('#viewDeckBtn').onclick = () => { if (S && (S.phase === 'human' || onlineMode)) showDeckModal(false); };
 $('#relicsRow').onclick = e => { const c = e.target.closest('[data-rid]'); if (c) { const r = getRelic(c.dataset.rid); if (r) toast(`${r.ico} <b>${r.name}</b>：${r.desc}`); } };
 $('#camBtn').onclick = () => toast(`📷 切换视角：${scene3d.cycleCamera()}`);
 $('#soundBtn').onclick = e => { e.target.textContent = toggleSound() ? '🔊' : '🔇'; };
@@ -1116,7 +1803,7 @@ $('#restartBtn').onclick = backToTitle;
 document.addEventListener('keydown', e => {
   if (e.code === 'Space' && scene3d.inMatch && S.phase === 'human' && !$('#mask').classList.contains('show')) {
     e.preventDefault();
-    rollAndMove(S.players[0], null, true).catch(onErr);
+    triggerRoll();
   }
   if (e.code === 'Escape' && S && S.phase === 'target') cancelTarget();
 });

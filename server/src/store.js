@@ -13,6 +13,56 @@ function initSchema(conn) {
   conn.pragma('journal_mode = WAL');
   conn.pragma('foreign_keys = ON');
   conn.exec(`
+    -- Authenticated Account & Guest Users (Rummikub-style seamless guest -> account upgrade)
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      nickname TEXT NOT NULL,
+      auth_type TEXT NOT NULL DEFAULT 'guest',
+      email TEXT UNIQUE,
+      password_hash TEXT,
+      wins INTEGER NOT NULL DEFAULT 0,
+      games INTEGER NOT NULL DEFAULT 0,
+      best_worth INTEGER NOT NULL DEFAULT 0,
+      best_rounds INTEGER,
+      diamonds INTEGER NOT NULL DEFAULT 120,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_matches (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      player_name TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'solo',
+      room_code TEXT,
+      win INTEGER NOT NULL,
+      rounds INTEGER NOT NULL,
+      net_worth INTEGER NOT NULL,
+      world_id TEXT NOT NULL,
+      difficulty TEXT NOT NULL,
+      relics_json TEXT NOT NULL,
+      deck_size INTEGER NOT NULL,
+      upgraded_count INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_user_matches_rank
+      ON user_matches (win DESC, net_worth DESC, rounds ASC);
+    CREATE INDEX IF NOT EXISTS idx_user_matches_user
+      ON user_matches (user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS user_saves (
+      user_id TEXT PRIMARY KEY,
+      saved_at TEXT NOT NULL,
+      round INTEGER NOT NULL,
+      world_id TEXT NOT NULL,
+      difficulty TEXT NOT NULL,
+      snapshot_json TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    -- Legacy tables kept for backwards compatibility
     CREATE TABLE IF NOT EXISTS profiles (
       name TEXT PRIMARY KEY,
       wins INTEGER NOT NULL DEFAULT 0,
@@ -39,11 +89,6 @@ function initSchema(conn) {
       FOREIGN KEY (player_name) REFERENCES profiles(name) ON DELETE CASCADE
     );
 
-    CREATE INDEX IF NOT EXISTS idx_matches_rank
-      ON matches (win DESC, net_worth DESC, rounds ASC);
-    CREATE INDEX IF NOT EXISTS idx_matches_player
-      ON matches (player_name, created_at DESC);
-
     CREATE TABLE IF NOT EXISTS cloud_saves (
       player_name TEXT PRIMARY KEY,
       saved_at TEXT NOT NULL,
@@ -68,6 +113,10 @@ export function getDB() {
   return db;
 }
 
+export function getResolvedDBPath() {
+  return process.env.DB_PATH || DEFAULT_DB_PATH;
+}
+
 export function closeDB() {
   if (db) {
     db.close();
@@ -78,25 +127,24 @@ export function closeDB() {
 export function getDBInfo() {
   const conn = getDB();
   const counts = {
-    profiles: conn.prepare('SELECT COUNT(*) AS c FROM profiles').get().c,
-    matches: conn.prepare('SELECT COUNT(*) AS c FROM matches').get().c,
-    saves: conn.prepare('SELECT COUNT(*) AS c FROM cloud_saves').get().c
+    users: conn.prepare('SELECT COUNT(*) AS c FROM users').get().c,
+    matches: conn.prepare('SELECT COUNT(*) AS c FROM user_matches').get().c,
+    saves: conn.prepare('SELECT COUNT(*) AS c FROM user_saves').get().c
   };
   return {
     engine: 'sqlite',
-    path: process.env.DB_PATH || DEFAULT_DB_PATH,
+    path: getResolvedDBPath(),
     counts
   };
 }
 
-function normalizeName(playerName) {
-  return String(playerName || '小福').trim().slice(0, 20) || '小福';
-}
-
-function mapProfile(row) {
+function mapUser(row) {
   if (!row) return null;
   return {
-    name: row.name,
+    id: row.id,
+    nickname: row.nickname,
+    authType: row.auth_type,
+    email: row.email ?? null,
     wins: row.wins,
     games: row.games,
     bestWorth: row.best_worth,
@@ -107,10 +155,13 @@ function mapProfile(row) {
   };
 }
 
-function mapMatch(row) {
+function mapUserMatch(row) {
   return {
     id: row.id,
+    userId: row.user_id,
     playerName: row.player_name,
+    mode: row.mode,
+    roomCode: row.room_code,
     win: Boolean(row.win),
     rounds: row.rounds,
     netWorth: row.net_worth,
@@ -123,115 +174,180 @@ function mapMatch(row) {
   };
 }
 
-export function getOrCreateProfile(playerName) {
-  const name = normalizeName(playerName);
+export function createUser({ id, nickname, authType = 'guest', email = null, passwordHash = null }) {
   const conn = getDB();
-  const existing = conn.prepare('SELECT * FROM profiles WHERE name = ?').get(name);
-  if (existing) return mapProfile(existing);
-
   const now = new Date().toISOString();
   conn.prepare(`
-    INSERT INTO profiles (name, wins, games, best_worth, best_rounds, diamonds, created_at, updated_at)
-    VALUES (?, 0, 0, 0, NULL, 120, ?, ?)
-  `).run(name, now, now);
-  return mapProfile(conn.prepare('SELECT * FROM profiles WHERE name = ?').get(name));
+    INSERT INTO users (id, nickname, auth_type, email, password_hash, wins, games, best_worth, best_rounds, diamonds, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, 0, 0, 0, NULL, 120, ?, ?)
+  `).run(id, nickname, authType, email, passwordHash, now, now);
+  return getUserById(id);
 }
 
-export function recordMatch({ playerName, win, rounds, netWorth, worldId, difficulty, relics = [], deckSize = 8, upgradedCount = 0 }) {
-  const name = normalizeName(playerName);
+export function getUserById(id) {
   const conn = getDB();
+  const row = conn.prepare(`
+    SELECT id, nickname, auth_type, email, wins, games, best_worth, best_rounds, diamonds, created_at, updated_at
+    FROM users WHERE id = ?
+  `).get(id);
+  return mapUser(row);
+}
+
+export function getUserAuthByEmail(email) {
+  const conn = getDB();
+  return conn.prepare(`
+    SELECT id, nickname, auth_type, email, password_hash, wins, games, best_worth, best_rounds, diamonds, created_at, updated_at
+    FROM users WHERE email = ?
+  `).get(email) || null;
+}
+
+export function updateUserNickname(id, nickname) {
+  const conn = getDB();
+  const now = new Date().toISOString();
+  conn.prepare('UPDATE users SET nickname = ?, updated_at = ? WHERE id = ?').run(nickname, now, id);
+  return getUserById(id);
+}
+
+export function upgradeGuestToAccount({ id, nickname, email, passwordHash }) {
+  const conn = getDB();
+  const now = new Date().toISOString();
+  const info = conn.prepare(`
+    UPDATE users
+    SET nickname = ?, auth_type = 'account', email = ?, password_hash = ?, updated_at = ?
+    WHERE id = ? AND auth_type = 'guest'
+  `).run(nickname, email, passwordHash, now, id);
+  if (!info.changes) return null;
+  return getUserById(id);
+}
+
+export function recordUserMatch(userId, payload) {
+  const conn = getDB();
+  const user = getUserById(userId);
+  if (!user) return null;
+
+  const now = new Date().toISOString();
+  const win = Boolean(payload.win);
+  const rounds = Math.max(1, Number(payload.rounds || 1));
+  const netWorth = Math.round(Number(payload.netWorth || 0));
+  const mode = payload.mode === 'pvp' ? 'pvp' : 'solo';
+  const roomCode = payload.roomCode ? String(payload.roomCode).slice(0, 12) : null;
+  const worldId = String(payload.worldId || 'sunset');
+  const difficulty = String(payload.difficulty || 'casual');
+  const relics = Array.isArray(payload.relics) ? payload.relics : [];
+  const deckSize = Number(payload.deckSize || 8);
+  const upgradedCount = Number(payload.upgradedCount || 0);
+  const rewardDiamonds = win ? (mode === 'pvp' ? 120 : 80) : 25;
+  const id = `m_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
   const tx = conn.transaction(() => {
-    const prof = getOrCreateProfile(name);
-    const isWin = Boolean(win);
-    const roundsNum = Math.max(1, Math.round(Number(rounds) || 1));
-    const worthNum = Math.max(0, Math.round(Number(netWorth) || 0));
-    const diffStr = String(difficulty || 'casual');
-    const worldStr = String(worldId || 'sunset');
-    const addDiamonds = isWin ? (diffStr === 'master' ? 120 : diffStr === 'normal' ? 80 : 50) : 15;
-    const nextBestRounds = isWin
-      ? (prof.bestRounds === null ? roundsNum : Math.min(prof.bestRounds, roundsNum))
-      : prof.bestRounds;
-    const now = new Date().toISOString();
+    conn.prepare(`
+      INSERT INTO user_matches (
+        id, user_id, player_name, mode, room_code, win, rounds, net_worth,
+        world_id, difficulty, relics_json, deck_size, upgraded_count, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id, user.id, user.nickname, mode, roomCode, win ? 1 : 0, rounds, netWorth,
+      worldId, difficulty, JSON.stringify(relics), deckSize, upgradedCount, now
+    );
+
+    const bestWorth = Math.max(user.bestWorth || 0, netWorth);
+    const bestRounds = win
+      ? (user.bestRounds === null ? rounds : Math.min(user.bestRounds, rounds))
+      : user.bestRounds;
 
     conn.prepare(`
-      UPDATE profiles
-      SET wins = wins + ?,
-          games = games + 1,
-          best_worth = MAX(best_worth, ?),
+      UPDATE users
+      SET games = games + 1,
+          wins = wins + ?,
+          best_worth = ?,
           best_rounds = ?,
           diamonds = diamonds + ?,
           updated_at = ?
-      WHERE name = ?
-    `).run(isWin ? 1 : 0, worthNum, nextBestRounds, addDiamonds, now, name);
+      WHERE id = ?
+    `).run(win ? 1 : 0, bestWorth, bestRounds, rewardDiamonds, now, user.id);
 
-    const matchId = `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const cleanRelics = Array.isArray(relics) ? relics.slice(0, 14) : [];
-    const dSize = Math.max(1, Number(deckSize) || 8);
-    const upCnt = Math.max(0, Number(upgradedCount) || 0);
-
+    // Keep latest 500 matches
     conn.prepare(`
-      INSERT INTO matches (id, player_name, win, rounds, net_worth, world_id, difficulty, relics_json, deck_size, upgraded_count, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(matchId, name, isWin ? 1 : 0, roundsNum, worthNum, worldStr, diffStr, JSON.stringify(cleanRelics), dSize, upCnt, now);
+      DELETE FROM user_matches
+      WHERE id NOT IN (SELECT id FROM user_matches ORDER BY created_at DESC LIMIT 500)
+    `).run();
 
-    const updatedProfile = mapProfile(conn.prepare('SELECT * FROM profiles WHERE name = ?').get(name));
-    const insertedMatch = mapMatch(conn.prepare('SELECT * FROM matches WHERE id = ?').get(matchId));
-    return { profile: updatedProfile, match: insertedMatch };
+    return {
+      match: mapUserMatch(conn.prepare('SELECT * FROM user_matches WHERE id = ?').get(id)),
+      user: getUserById(user.id),
+      rewardDiamonds
+    };
   });
 
   return tx();
 }
 
-export function getLeaderboard(limit = 20) {
+export function listUserMatches(userId, limit = 20) {
   const conn = getDB();
-  const lim = Math.min(50, Math.max(1, Number(limit) || 20));
-  const recentMatches = conn.prepare(`
-    SELECT * FROM matches
-    ORDER BY win DESC, net_worth DESC, rounds ASC, created_at DESC
-    LIMIT ?
-  `).all(lim).map(mapMatch);
+  const cap = Math.max(1, Math.min(50, Number(limit) || 20));
+  return conn.prepare(`
+    SELECT * FROM user_matches WHERE user_id = ? ORDER BY created_at DESC LIMIT ?
+  `).all(userId, cap).map(mapUserMatch);
+}
 
+export function getLeaderboard(limit = 15) {
+  const conn = getDB();
+  const cap = Math.max(1, Math.min(50, Number(limit) || 15));
   const topPlayers = conn.prepare(`
-    SELECT * FROM profiles
-    ORDER BY wins DESC, best_worth DESC, updated_at DESC
+    SELECT id, nickname, auth_type, wins, games, best_worth, best_rounds, diamonds
+    FROM users
+    WHERE games > 0
+    ORDER BY wins DESC, best_worth DESC, games DESC
     LIMIT ?
-  `).all(lim).map(mapProfile);
+  `).all(cap).map(r => ({
+    id: r.id,
+    name: r.nickname,
+    authType: r.auth_type,
+    wins: r.wins,
+    games: r.games,
+    winRate: r.games ? Math.round((r.wins / r.games) * 100) : 0,
+    bestWorth: r.best_worth,
+    bestRounds: r.best_rounds,
+    diamonds: r.diamonds
+  }));
+
+  const recentMatches = conn.prepare(`
+    SELECT * FROM user_matches
+    ORDER BY win DESC, net_worth DESC, rounds ASC
+    LIMIT ?
+  `).all(cap).map(mapUserMatch);
 
   return { topPlayers, recentMatches };
 }
 
-export function saveCloudSlot(playerName, snapshot) {
-  const name = normalizeName(playerName);
+export function saveUserCloudSlot(userId, snapshot) {
   const conn = getDB();
-  getOrCreateProfile(name);
-
   const now = new Date().toISOString();
-  const round = Math.max(1, Number(snapshot?.round) || 1);
+  const round = Number(snapshot?.round || 1);
   const worldId = String(snapshot?.worldId || 'sunset');
   const difficulty = String(snapshot?.difficulty || 'casual');
+  const snapshotJson = JSON.stringify(snapshot);
 
   conn.prepare(`
-    INSERT INTO cloud_saves (player_name, saved_at, round, world_id, difficulty, snapshot_json)
+    INSERT INTO user_saves (user_id, saved_at, round, world_id, difficulty, snapshot_json)
     VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(player_name) DO UPDATE SET
+    ON CONFLICT(user_id) DO UPDATE SET
       saved_at = excluded.saved_at,
       round = excluded.round,
       world_id = excluded.world_id,
       difficulty = excluded.difficulty,
       snapshot_json = excluded.snapshot_json
-  `).run(name, now, round, worldId, difficulty, JSON.stringify(snapshot));
+  `).run(userId, now, round, worldId, difficulty, snapshotJson);
 
-  return { playerName: name, savedAt: now, round, worldId, difficulty, snapshot };
+  return { userId, savedAt: now, round, worldId, difficulty, snapshot };
 }
 
-export function getCloudSlot(playerName) {
-  const name = normalizeName(playerName);
+export function getUserCloudSlot(userId) {
   const conn = getDB();
-  const row = conn.prepare('SELECT * FROM cloud_saves WHERE player_name = ?').get(name);
+  const row = conn.prepare('SELECT * FROM user_saves WHERE user_id = ?').get(userId);
   if (!row) return null;
   return {
-    playerName: row.player_name,
+    userId: row.user_id,
     savedAt: row.saved_at,
     round: row.round,
     worldId: row.world_id,
@@ -240,9 +356,8 @@ export function getCloudSlot(playerName) {
   };
 }
 
-export function deleteCloudSlot(playerName) {
-  const name = normalizeName(playerName);
+export function deleteUserCloudSlot(userId) {
   const conn = getDB();
-  const info = conn.prepare('DELETE FROM cloud_saves WHERE player_name = ?').run(name);
-  return info.changes > 0;
+  const res = conn.prepare('DELETE FROM user_saves WHERE user_id = ?').run(userId);
+  return res.changes > 0;
 }

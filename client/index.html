@@ -12,11 +12,13 @@
 
   <!-- TOP-RIGHT PERSISTENT POWER-RALLY CONTROLS -->
   <div class="top-right-nav">
+    <button class="nav-pill-dark" id="autoPlayBtn" style="display:none" title="切换 AI 自动托管">🤖 托管</button>
     <button class="nav-pill-dark" id="saveCloudBtn" style="display:none" title="保存当前对局到后端云端">💾 云存档</button>
     <button class="nav-pill-dark" id="viewDeckBtn" style="display:none">📚 牌库 (8)</button>
+    <button class="nav-circle" id="emoteBtn" style="display:none" title="发送快捷表情">😀</button>
     <button class="nav-circle" id="camBtn" title="切换 3D 视角">📷</button>
     <button class="nav-circle" id="soundBtn" title="开关音效">🔊</button>
-    <button class="nav-circle" id="restartBtn" title="返回标题">↻</button>
+    <button class="nav-circle" id="restartBtn" title="返回标题 / 离开房间">↻</button>
   </div>
 
   <!-- LIVE 3D TITLE SCREEN -->
@@ -51,11 +53,12 @@
         </g>
       </svg>
 
-      <!-- Player Profile Row -->
-      <div class="profile-bar">
-        <span class="pf-label">👤 昵称</span>
-        <input id="playerNameInput" class="pf-input" type="text" maxlength="16" value="小福" />
+      <!-- Account Profile Row -->
+      <div class="profile-bar" id="profileBar">
+        <span class="auth-badge guest" id="authBadge">访客</span>
+        <span class="pf-name" id="playerNameDisplay">小福</span>
         <span class="pf-stat" id="profileStat">🏆0胜 · 💎120</span>
+        <button class="pf-acct-btn" id="accountBtn" title="注册登录 / 修改昵称 / 查看战绩">👤 账号</button>
       </div>
 
       <!-- Live 3D World Switcher -->
@@ -124,9 +127,12 @@
       <div class="turn-capsule" id="turnCapsule">
         <span class="tc-orb" id="tcOrb" style="background:#00d4ff">🎲</span>
         <span id="tcText">小福 · 你的回合</span>
+        <span class="tc-timer" id="turnTimer" style="display:none">60s</span>
       </div>
       <div class="relics-row" id="relicsRow"></div>
     </div>
+
+    <div class="emote-popover" id="emotePopover"></div>
 
     <div class="fx-layer" id="fxLayer" aria-hidden="true"></div>
     <div class="toasts" id="toasts"></div>
