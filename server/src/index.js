@@ -7,6 +7,9 @@ import cors from 'cors';
 import { WebSocketServer } from 'ws';
 import { WORLDS, RELICS, CARDS_DB, BOARD_LAYOUT } from '../../shared/gameData.js';
 import {
+  getDB,
+  closeDB,
+  getDBInfo,
   getOrCreateProfile,
   recordMatch,
   getLeaderboard,
@@ -24,9 +27,19 @@ export function createServerApp() {
   app.use(cors());
   app.use(express.json({ limit: '1mb' }));
 
+  // Ensure SQLite database & schema initialized on boot
+  getDB();
+
   // Health & Shared Game Metadata
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'rich-rally-server', time: new Date().toISOString() });
+    const info = getDBInfo();
+    res.json({
+      ok: true,
+      service: 'rich-rally-server',
+      db: info.engine,
+      counts: info.counts,
+      time: new Date().toISOString()
+    });
   });
 
   app.get('/api/meta', (_req, res) => {
@@ -104,6 +117,9 @@ export function createServerApp() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { server } = createServerApp();
   server.listen(PORT, () => {
-    console.log(`[rich-rally-server] Listening on http://localhost:${PORT} (REST + WebSocket /ws)`);
+    const info = getDBInfo();
+    console.log(`[rich-rally-server] Listening on http://localhost:${PORT} (REST + WebSocket /ws, SQLite: ${info.path})`);
   });
+  process.on('SIGINT', () => { closeDB(); process.exit(0); });
+  process.on('SIGTERM', () => { closeDB(); process.exit(0); });
 }

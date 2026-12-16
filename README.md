@@ -1,6 +1,6 @@
 # 🎲 超能大富翁 · RICH RALLY（3D 肉鸽卡牌大富翁 · 全栈版）
 
-基于 **Three.js 实时 3D 卡通渲染（Cel-Shading） + Vite + Node.js / Express + WebSocket** 构建的 36 格肉鸽卡牌构筑大富翁全栈项目。
+基于 **Three.js 实时 3D 卡通渲染（Cel-Shading） + Vite + Node.js / Express + SQLite（better-sqlite3） + WebSocket** 构建的 36 格肉鸽卡牌构筑大富翁全栈项目。
 
 ## ✨ 核心特性
 
@@ -28,10 +28,10 @@ rich-rally/
 ├── server/
 │   ├── src/
 │   │   ├── index.js       # Express REST API + WebSocket 服务 + 生产静态资源托管
-│   │   ├── store.js       # 本地 JSON 持久化存储（档案、排行榜、云存档）
+│   │   ├── store.js       # SQLite 持久化数据库（better-sqlite3，WAL 模式，含 profiles / matches / cloud_saves 表）
 │   │   ├── rooms.js       # WebSocket 实时联机房间管理器
-│   │   └── smokeTest.js   # REST + WebSocket 自动化冒烟测试
-│   └── data/              # 运行时数据目录（自动生成 db.json）
+│   │   └── smokeTest.js   # SQLite + REST + WebSocket 自动化冒烟测试
+│   └── data/              # 运行时数据目录（自动生成 rich-rally.db）
 └── client/
     ├── index.html         # 街机风 UI 入口
     ├── vite.config.js     # Vite 开发代理（/api & /ws -> :3001）

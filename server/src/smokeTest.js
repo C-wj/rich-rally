@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import WebSocket from 'ws';
+process.env.DB_PATH = ':memory:';
 import { createServerApp } from './index.js';
+import { closeDB } from './store.js';
 
 const { server } = createServerApp();
 await new Promise(res => server.listen(0, res));
@@ -8,9 +10,10 @@ const { port } = server.address();
 const base = `http://127.0.0.1:${port}`;
 
 try {
-  // 1. Health & Meta
+  // 1. Health & Meta (verify SQLite engine)
   const health = await (await fetch(`${base}/api/health`)).json();
   assert.equal(health.ok, true);
+  assert.equal(health.db, 'sqlite');
   const meta = await (await fetch(`${base}/api/meta`)).json();
   assert.equal(meta.tileCount, 36);
   assert.equal(meta.relicCount, 14);
@@ -75,7 +78,8 @@ try {
 
   ws1.close();
   ws2.close();
-  console.log('ALL BACKEND REST + WEBSOCKET SMOKE TESTS PASSED!');
+  console.log('ALL SQLITE + REST + WEBSOCKET SMOKE TESTS PASSED!');
 } finally {
   server.close();
+  closeDB();
 }
