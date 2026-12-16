@@ -45,7 +45,8 @@ export function createServerApp(options = {}) {
   // Ensure SQLite database & schema initialized on boot
   store.getDB();
   const tokenSecret = options.tokenSecret || loadOrCreateSecret(store.getResolvedDBPath());
-  const auth = createAuth(store, tokenSecret);
+  const upstreamAuthUrl = options.authUpstreamUrl ?? process.env.AUTH_UPSTREAM_URL ?? '';
+  const auth = createAuth(store, tokenSecret, upstreamAuthUrl);
   const roomManager = createRoomManager({
     auth,
     store,
@@ -64,10 +65,15 @@ export function createServerApp(options = {}) {
     return null;
   }
 
-  function attachUser(req, _res, next) {
-    const token = extractToken(req);
-    req.user = token ? auth.verifyToken(token) : null;
-    next();
+  async function attachUser(req, _res, next) {
+    try {
+      const token = extractToken(req);
+      req.token = token;
+      req.user = token ? await auth.verifyToken(token) : null;
+      next();
+    } catch (err) {
+      next(err);
+    }
   }
 
   function requireAuth(req, res, next) {
@@ -84,6 +90,7 @@ export function createServerApp(options = {}) {
       ok: true,
       service: 'rich-rally-server',
       db: info.engine,
+      authMode: auth.mode,
       counts: info.counts,
       serverNow: Date.now(),
       time: new Date().toISOString()
@@ -99,14 +106,19 @@ export function createServerApp(options = {}) {
     });
   });
 
-  // ---------- AUTH ENDPOINTS (Rummikub-style Guest -> Account Upgrade) ----------
-  app.post('/api/auth/guest', authLimiter, (req, res) => {
-    const created = auth.createGuest(req.body?.nickname);
-    res.status(201).json(created);
+  // ---------- AUTH ENDPOINTS (Unified Upstream or Standalone Guest -> Account) ----------
+  app.post('/api/auth/guest', authLimiter, async (req, res) => {
+    try {
+      const created = await auth.createGuest(req.body?.nickname);
+      res.status(201).json(created);
+    } catch (err) {
+      res.status(502).json({ error: err.message || '创建访客失败' });
+    }
   });
 
   app.post('/api/auth/register', authLimiter, async (req, res) => {
     const result = await auth.register({
+      currentToken: req.token,
       currentUser: req.user,
       nickname: req.body?.nickname,
       email: req.body?.email,
@@ -134,8 +146,8 @@ export function createServerApp(options = {}) {
     });
   });
 
-  app.patch('/api/auth/profile', requireAuth, (req, res) => {
-    const result = auth.updateNickname(req.user.id, req.body?.nickname);
+  app.patch('/api/auth/profile', requireAuth, async (req, res) => {
+    const result = await auth.updateNickname(req.user.id, req.body?.nickname, req.token);
     if (!result.ok) return res.status(400).json({ error: result.message });
     res.json({ user: result.user });
   });

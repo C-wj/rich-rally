@@ -220,6 +220,35 @@ export function upgradeGuestToAccount({ id, nickname, email, passwordHash }) {
   return getUserById(id);
 }
 
+export function syncExternalUser({ id, nickname, authType = 'guest', email = null }) {
+  const conn = getDB();
+  const now = new Date().toISOString();
+  const cleanEmail = email ? String(email).trim().toLowerCase() : null;
+  const cleanName = String(nickname || '玩家').trim().slice(0, 20) || '玩家';
+  const cleanType = authType === 'account' ? 'account' : 'guest';
+
+  const tx = conn.transaction(() => {
+    if (cleanEmail) {
+      conn.prepare('UPDATE users SET email = NULL WHERE email = ? AND id != ?').run(cleanEmail, id);
+    }
+    const existing = conn.prepare('SELECT id FROM users WHERE id = ?').get(id);
+    if (existing) {
+      conn.prepare(`
+        UPDATE users SET nickname = ?, auth_type = ?, email = ?, updated_at = ?
+        WHERE id = ?
+      `).run(cleanName, cleanType, cleanEmail, now, id);
+    } else {
+      conn.prepare(`
+        INSERT INTO users (id, nickname, auth_type, email, password_hash, wins, games, best_worth, best_rounds, diamonds, created_at, updated_at)
+        VALUES (?, ?, ?, ?, NULL, 0, 0, 0, NULL, 120, ?, ?)
+      `).run(id, cleanName, cleanType, cleanEmail, now, now);
+    }
+    return getUserById(id);
+  });
+
+  return tx();
+}
+
 export function recordUserMatch(userId, payload) {
   const conn = getDB();
   const user = getUserById(userId);

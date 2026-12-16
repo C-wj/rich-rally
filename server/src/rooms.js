@@ -294,17 +294,19 @@ export function createRoomManager({ auth, store, aiDelayMs = 1050, offlineGraceM
   }
 
   function attachRoomSocket(wss) {
-    wss.on('connection', (ws, req) => {
+    wss.on('connection', async (ws, req) => {
       let token = null;
       try {
         const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
         token = u.searchParams.get('token');
       } catch {}
 
-      const user = token && auth ? auth.verifyToken(token) : null;
-      if (!user) {
-        send(ws, WS_SERVER.ERROR, { message: '身份验证失败，请刷新重连' });
-        ws.close(4001, 'Unauthorized');
+      const user = token && auth ? await auth.verifyToken(token) : null;
+      if (!user || ws.readyState !== 1) {
+        if (ws.readyState === 1) {
+          send(ws, WS_SERVER.ERROR, { message: '身份验证失败，请刷新重连' });
+          ws.close(4001, 'Unauthorized');
+        }
         return;
       }
 

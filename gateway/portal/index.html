@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>桌游会客厅 · 统一账号游戏大厅</title>
+<script>
+  // Auto-forward Rummikub room invite links (/?room=ABCDEF) directly into /rummikub/
+  try {
+    if (new URLSearchParams(location.search).has('room')) {
+      location.replace('/rummikub/' + location.search);
+    }
+  } catch (e) {}
+</script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    min-height: 100dvh;
+    font-family: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+    color: #f8fafc;
+    background: radial-gradient(circle at 20% 0%, #2a2f6e 0%, #141736 52%, #0c0e24 100%);
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: max(24px, env(safe-area-inset-top)) 18px max(32px, env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 20px;
+    border-radius: 22px;
+    background: linear-gradient(180deg, rgba(30, 36, 82, .88), rgba(18, 22, 52, .92));
+    border: 2.5px solid rgba(255, 212, 38, .48);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 12px 30px rgba(0,0,0,.38);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .brand-ico {
+    width: 46px;
+    height: 46px;
+    border-radius: 15px;
+    background: linear-gradient(180deg, #ffe24a, #ff9f1c);
+    border: 3px solid #141736;
+    display: grid;
+    place-items: center;
+    font-size: 24px;
+    box-shadow: 0 4px 0 #141736;
+  }
+  .brand h1 { font-size: 20px; font-weight: 900; letter-spacing: .5px; }
+  .brand p { font-size: 12px; color: #94a3b8; font-weight: 700; margin-top: 2px; }
+
+  .acct-pill {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    background: rgba(12, 15, 38, .72);
+    border: 2px solid rgba(69, 229, 255, .42);
+    border-radius: 16px;
+    padding: 8px 12px;
+  }
+  .badge {
+    font-size: 10.5px;
+    font-weight: 900;
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .badge.guest { background: rgba(251, 191, 36, .2); color: #fde68a; border: 1.5px solid #f59e0b; }
+  .badge.account { background: rgba(74, 222, 128, .2); color: #86efac; border: 1.5px solid #22c55e; }
+  .acct-name { font-size: 14px; font-weight: 900; color: #fff; }
+  .acct-email { font-size: 11px; color: #94a3b8; font-weight: 700; }
+
+  .btn {
+    border: 2.5px solid #0e1026;
+    border-radius: 12px;
+    padding: 7px 13px;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 900;
+    cursor: pointer;
+    color: #fff;
+    background: #2b336b;
+    box-shadow: 0 3px 0 #0e1026;
+    transition: transform .1s, border-color .15s;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .btn:hover { border-color: #45e5ff; }
+  .btn:active { transform: translateY(2px); }
+  .btn.yellow { background: linear-gradient(180deg, #ffe24a, #ff9f1c); color: #141736; }
+  .btn.cyan { background: linear-gradient(180deg, #5ef2ff, #0ea5e9); color: #082f49; }
+  .btn.green { background: linear-gradient(180deg, #4ade80, #16a34a); color: #052e16; }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+  }
+  @media (max-width: 720px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+  .game-card {
+    position: relative;
+    overflow: hidden;
+    border-radius: 24px;
+    padding: 22px;
+    border: 3px solid var(--bd, #ffd426);
+    background: linear-gradient(160deg, var(--bg1, #262e6b) 0%, var(--bg2, #161a3d) 100%);
+    box-shadow: inset 0 1.5px 0 rgba(255,255,255,.22), 0 8px 0 #0c0e24, 0 20px 36px rgba(0,0,0,.4);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    transition: transform .18s ease;
+  }
+  .game-card:hover { transform: translateY(-4px); }
+  .gc-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .gc-title { display: flex; align-items: center; gap: 12px; }
+  .gc-ico {
+    width: 56px;
+    height: 56px;
+    border-radius: 18px;
+    background: rgba(255,255,255,.12);
+    border: 2.5px solid rgba(255,255,255,.28);
+    display: grid;
+    place-items: center;
+    font-size: 30px;
+  }
+  .gc-title h2 { font-size: 20px; font-weight: 900; }
+  .gc-title span { font-size: 12px; color: #cbd5e1; font-weight: 700; display: block; margin-top: 2px; }
+  .live-pill {
+    font-size: 11px;
+    font-weight: 900;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(12, 16, 40, .75);
+    border: 1.5px solid rgba(74, 222, 128, .6);
+    color: #86efac;
+    white-space: nowrap;
+  }
+  .gc-desc { font-size: 13px; color: #dbeafe; line-height: 1.55; font-weight: 600; }
+  .gc-stats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+  .stat-box {
+    background: rgba(12, 15, 36, .62);
+    border: 1.5px solid rgba(255,255,255,.12);
+    border-radius: 13px;
+    padding: 8px;
+    text-align: center;
+  }
+  .stat-box b { display: block; font-size: 16px; color: #ffd426; font-weight: 900; }
+  .stat-box small { font-size: 10.5px; color: #94a3b8; font-weight: 800; }
+  .gc-cta {
+    height: 48px;
+    font-size: 15.5px;
+    border-radius: 15px;
+    width: 100%;
+  }
+
+  .sso-note {
+    text-align: center;
+    font-size: 12px;
+    color: #94a3b8;
+    font-weight: 700;
+    padding: 4px;
+  }
+
+  /* Modal */
+  .mask {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(10, 12, 30, .72);
+    backdrop-filter: blur(5px);
+  }
+  .mask.show { display: flex; }
+  .modal {
+    width: min(440px, 100%);
+    background: #1a1f42;
+    border: 3px solid #ffd426;
+    border-radius: 22px;
+    overflow: hidden;
+    box-shadow: 0 8px 0 #0c0e24, 0 24px 48px rgba(0,0,0,.55);
+  }
+  .mhead {
+    background: linear-gradient(180deg, #2563eb, #1e3a8a);
+    padding: 13px 16px;
+    font-size: 17px;
+    font-weight: 900;
+    text-align: center;
+  }
+  .mbody { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .tab {
+    border: 2px solid #38417a; background: #232957; color: #cbd5e1;
+    padding: 7px; border-radius: 10px; font-weight: 900; font-size: 12.5px; cursor: pointer;
+  }
+  .tab.active { border-color: #45e5ff; background: rgba(69, 229, 255, .2); color: #fff; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: 11.5px; color: #94a3b8; font-weight: 800; }
+  .field input {
+    border: 2px solid #475569; border-radius: 10px; background: #0f132e;
+    color: #fff; padding: 9px 10px; font-family: inherit; font-size: 13px; font-weight: 800;
+  }
+  .field input:focus { outline: none; border-color: #45e5ff; }
+  .err { font-size: 12px; color: #fb7185; font-weight: 800; min-height: 16px; }
+  .row { display: flex; gap: 8px; }
+  .row .btn { flex: 1; height: 42px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-ico">🎮</div>
+      <div>
+        <h1>桌游会客厅 · GAME HUB</h1>
+        <p>一套统一账号 · 一次登录双游戏自动免登通行</p>
+      </div>
+    </div>
+    <div class="acct-pill">
+      <span class="badge guest" id="authBadge">连接中</span>
+      <span class="acct-name" id="acctName">加载中…</span>
+      <span class="acct-email" id="acctEmail"></span>
+      <button class="btn cyan" id="openAcctBtn">👤 账号 / 登录</button>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="game-card" style="--bd:#f59e0b;--bg1:#3b2d4a;--bg2:#1b1730">
+      <div class="gc-head">
+        <div class="gc-title">
+          <div class="gc-ico">🃏</div>
+          <div>
+            <h2>拉密牌 · Rummikub</h2>
+            <span>经典数字麻将 · 联机排位 / 残局训练</span>
+          </div>
+        </div>
+        <span class="live-pill" id="rumRooms">● 检测中</span>
+      </div>
+      <p class="gc-desc">支持 2~4 人真人同桌联机、AI 补位、自动托管、残局谜题、全服排行榜与完整对局回放。</p>
+      <div class="gc-stats">
+        <div class="stat-box"><b id="rumWins">-</b><small>胜场</small></div>
+        <div class="stat-box"><b id="rumGames">-</b><small>总局数</small></div>
+        <div class="stat-box"><b id="rumScore">-</b><small>累计积分</small></div>
+      </div>
+      <a class="btn yellow gc-cta" href="/rummikub/">🃏 进入拉密牌（自动免登）→</a>
+    </section>
+
+    <section class="game-card" style="--bd:#45e5ff;--bg1:#1e3a6d;--bg2:#141a3d">
+      <div class="gc-head">
+        <div class="gc-title">
+          <div class="gc-ico">🎲</div>
+          <div>
+            <h2>超能大富翁 · Rich Rally</h2>
+            <span>3D Q版肉鸽卡牌大富翁 · 实时联机 PVP</span>
+          </div>
+        </div>
+        <span class="live-pill" id="rrRooms">● 检测中</span>
+      </div>
+      <p class="gc-desc">36 格 3D 海岛棋盘、19 张可锻造强化(+)卡牌、14 件流派遗物、2~4 人服务端权威实时对战与云存档。</p>
+      <div class="gc-stats">
+        <div class="stat-box"><b id="rrWins">-</b><small>胜场</small></div>
+        <div class="stat-box"><b id="rrDiamonds">-</b><small>钻石 💎</small></div>
+        <div class="stat-box"><b id="rrWorth">-</b><small>最高资产</small></div>
+      </div>
+      <a class="btn cyan gc-cta" href="/rich-rally/">🎲 进入超能大富翁（自动免登）→</a>
+    </section>
+  </main>
+
+  <div class="sso-note">✨ 在大厅或任一游戏中绑定邮箱注册、登录或修改昵称，另一款游戏将自动同步同一账号身份。</div>
+</div>
+
+<div class="mask" id="mask">
+  <div class="modal" id="modal"></div>
+</div>
+
+<script>
+const TOKEN_KEY = 'rummikub-auth-token';
+const $ = s => document.querySelector(s);
+const fmt = n => Math.round(Number(n || 0)).toLocaleString('en-US');
+
+let currentUser = null;
+
+function getToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; } }
+function setToken(t) { try { if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY); } catch {} }
+
+async function apiReq(url, opts = {}) {
+  const token = getToken();
+  const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(url, { ...opts, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error?.message || data?.error || `HTTP ${res.status}`);
+  return data;
+}
+
+async function refreshAll() {
+  try {
+    let me = null;
+    if (getToken()) {
+      try { me = await apiReq('/api/auth/me'); } catch { setToken(''); }
+    }
+    if (!me) {
+      const g = await apiReq('/api/auth/guest', { method: 'POST', body: JSON.stringify({}) });
+      setToken(g.token);
+      me = { user: g.user };
+    }
+    currentUser = me.user;
+    const isAcct = currentUser.authType === 'account';
+    $('#authBadge').textContent = isAcct ? '正式账号' : '访客';
+    $('#authBadge').className = `badge ${isAcct ? 'account' : 'guest'}`;
+    $('#acctName').textContent = currentUser.nickname;
+    $('#acctEmail').textContent = isAcct && currentUser.email ? `(${currentUser.email})` : '';
+
+    // Rummikub stats
+    $('#rumWins').textContent = currentUser.stats?.gamesWon ?? 0;
+    $('#rumGames').textContent = currentUser.stats?.gamesPlayed ?? 0;
+    $('#rumScore').textContent = fmt(currentUser.stats?.totalScore ?? 0);
+
+    // Rich Rally stats (same token -> auto-synced!)
+    apiReq('/rich-rally/api/auth/me').then(d => {
+      $('#rrWins').textContent = d.user?.wins ?? 0;
+      $('#rrDiamonds').textContent = d.user?.diamonds ?? 120;
+      $('#rrWorth').textContent = '¥' + fmt(d.user?.bestWorth ?? 0);
+    }).catch(() => {
+      $('#rrWins').textContent = '0'; $('#rrDiamonds').textContent = '120'; $('#rrWorth').textContent = '¥0';
+    });
+
+    // Live rooms
+    apiReq('/api/rooms').then(d => {
+      const n = (d.rooms || []).length;
+      $('#rumRooms').textContent = `● ${n} 间公开房`;
+    }).catch(() => { $('#rumRooms').textContent = '● 在线'; });
+
+    apiReq('/rich-rally/api/rooms').then(d => {
+      const n = (d.rooms || []).length;
+      $('#rrRooms').textContent = `● ${n} 间公开房`;
+    }).catch(() => { $('#rrRooms').textContent = '● 在线'; });
+  } catch (err) {
+    $('#authBadge').textContent = '离线';
+    $('#acctName').textContent = '连接认证服务失败';
+  }
+}
+
+function openAccountModal(initialTab = 'auth') {
+  let tab = initialTab;
+  const render = () => {
+    const isGuest = !currentUser || currentUser.authType !== 'account';
+    const nick = currentUser?.nickname || '玩家';
+    const content = tab === 'auth'
+      ? `<div class="field"><label>邮箱</label><input id="fEmail" type="email" placeholder="example@qq.com" /></div>
+         <div class="field"><label>密码（6 位以上）</label><input id="fPass" type="password" placeholder="输入密码" /></div>
+         <div class="field"><label>昵称（注册时使用）</label><input id="fNick" maxlength="16" value="${nick}" /></div>
+         <div class="err" id="fErr"></div>
+         <div class="row">
+           <button class="btn yellow" id="btnReg">${isGuest ? '✨ 绑定升级正式账号' : '✨ 注册新账号'}</button>
+           <button class="btn green" id="btnLogin">🔑 直接登录</button>
+         </div>`
+      : `<div class="field"><label>修改统一昵称（双游戏同步生效）</label><input id="fEditNick" maxlength="16" value="${nick}" /></div>
+         <div class="err" id="fErr"></div>
+         <div class="row">
+           <button class="btn cyan" id="btnSaveNick">保存昵称</button>
+           ${!isGuest ? '<button class="btn" id="btnLogout">退出登录</button>' : ''}
+         </div>`;
+
+    $('#modal').innerHTML = `
+      <div class="mhead">👤 统一账号中心（拉密牌 & 超能大富翁互通）</div>
+      <div class="mbody">
+        <div class="tabs">
+          <button class="tab ${tab === 'auth' ? 'active' : ''}" data-t="auth">🔐 注册 / 登录</button>
+          <button class="tab ${tab === 'nick' ? 'active' : ''}" data-t="nick">✏️ 昵称与管理</button>
+        </div>
+        ${content}
+        <button class="btn" id="btnClose" style="width:100%;height:38px">关闭</button>
+      </div>`;
+    $('#mask').classList.add('show');
+
+    $('#modal').querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tab = b.dataset.t; render(); });
+    $('#btnClose').onclick = () => $('#mask').classList.remove('show');
+
+    if ($('#btnReg')) $('#btnReg').onclick = async () => {
+      try {
+        const res = await apiReq('/api/auth/register', {
+          method: 'POST',
+          body: JSON.stringify({ email: $('#fEmail').value, password: $('#fPass').value, nickname: $('#fNick').value })
+        });
+        setToken(res.token);
+        $('#mask').classList.remove('show');
+        await refreshAll();
+      } catch (e) { $('#fErr').textContent = e.message; }
+    };
+    if ($('#btnLogin')) $('#btnLogin').onclick = async () => {
+      try {
+        const res = await apiReq('/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ email: $('#fEmail').value, password: $('#fPass').value })
+        });
+        setToken(res.token);
+        $('#mask').classList.remove('show');
+        await refreshAll();
+      } catch (e) { $('#fErr').textContent = e.message; }
+    };
+    if ($('#btnSaveNick')) $('#btnSaveNick').onclick = async () => {
+      try {
+        await apiReq('/api/auth/me', { method: 'PATCH', body: JSON.stringify({ nickname: $('#fEditNick').value }) });
+        $('#mask').classList.remove('show');
+        await refreshAll();
+      } catch (e) { $('#fErr').textContent = e.message; }
+    };
+    if ($('#btnLogout')) $('#btnLogout').onclick = async () => {
+      setToken('');
+      $('#mask').classList.remove('show');
+      await refreshAll();
+    };
+  };
+  render();
+}
+
+$('#openAcctBtn').onclick = () => openAccountModal(currentUser?.authType === 'account' ? 'nick' : 'auth');
+refreshAll();
+</script>
+</body>
+</html>

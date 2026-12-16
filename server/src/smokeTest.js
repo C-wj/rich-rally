@@ -175,9 +175,70 @@ try {
 
   ws1.close();
   ws2Re.close();
-  console.log('ALL AUTH + SQLITE + AUTHORITATIVE PVP + RECONNECT TESTS PASSED!');
+  console.log('1) LOCAL AUTH + SQLITE + AUTHORITATIVE PVP + RECONNECT PASSED!');
 } finally {
   roomManager.closeAll();
   server.close();
   closeDB();
+}
+
+// 6. Test Unified Upstream Auth SSO Mode (Rich Rally delegating auth to Rummikub-compatible upstream)
+{
+  const { createServerApp: createUpstreamMock } = await import('./index.js');
+  const upstream = createUpstreamMock({ tokenSecret: 'shared-sso-secret-key-2026' });
+  await new Promise(res => upstream.server.listen(0, res));
+  const upPort = upstream.server.address().port;
+
+  // Add Rummikub's PATCH /api/auth/me alias on the mock upstream so nickname sync is tested identically
+  upstream.app.patch('/api/auth/me', (req, res) => {
+    if (!req.user) return res.status(401).json({ error: 'unauthorized' });
+    res.json({ user: { ...req.user, nickname: req.body?.nickname || req.user.nickname } });
+  });
+
+  // Boot a second Rich Rally server pointed at upstream auth
+  const downstream = createServerApp({ authUpstreamUrl: `http://127.0.0.1:${upPort}` });
+  await new Promise(res => downstream.server.listen(0, res));
+  const downPort = downstream.server.address().port;
+
+  try {
+    const h = await fetch(`http://127.0.0.1:${downPort}/api/health`).then(r => r.json());
+    assert.equal(h.authMode, 'upstream');
+
+    // Create guest directly on Rummikub upstream, then use that EXACT token on Rich Rally!
+    const upGuest = await fetch(`http://127.0.0.1:${upPort}/api/auth/guest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nickname: '拉密老玩家' })
+    }).then(r => r.json());
+    assert.ok(upGuest.token);
+
+    // Rich Rally immediately recognizes the Rummikub token & auto-syncs user into its local DB!
+    const downMe = await fetch(`http://127.0.0.1:${downPort}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${upGuest.token}` }
+    }).then(r => r.json());
+    assert.equal(downMe.user.id, upGuest.user.id);
+    assert.equal(downMe.user.nickname, '拉密老玩家');
+
+    // Authenticated WS on Rich Rally accepts the Rummikub token directly!
+    const ssoWs = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${downPort}/ws?token=${encodeURIComponent(upGuest.token)}`);
+      ws.on('message', raw => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === WS_SERVER.WELCOME) {
+          assert.equal(msg.payload.userId, upGuest.user.id);
+          ws.close();
+          resolve(true);
+        }
+      });
+      ws.on('error', reject);
+    });
+    assert.equal(ssoWs, true);
+    console.log('2) UNIFIED UPSTREAM SSO AUTH + WS VERIFICATION PASSED!');
+  } finally {
+    downstream.roomManager.closeAll();
+    downstream.server.close();
+    upstream.roomManager.closeAll();
+    upstream.server.close();
+    closeDB();
+  }
 }

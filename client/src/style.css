@@ -68,6 +68,23 @@ html, body {
   font-size: 15px;
   box-shadow: 0 3px 0 #141736;
 }
+.hub-back-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(20, 24, 54, .9);
+  border: 2px solid #ffd426;
+  color: #ffd426;
+  font-size: 12px;
+  font-weight: 900;
+  text-decoration: none;
+  box-shadow: 0 3px 0 #0b0d20;
+  transition: transform .1s, border-color .15s;
+}
+.hub-back-pill:hover { border-color: #45e5ff; color: #fff; }
+.hub-back-pill:active { transform: translateY(2px); }
 .server-dot {
   font-size: 11px;
   font-weight: 800;

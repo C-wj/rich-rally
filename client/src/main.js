@@ -1809,6 +1809,9 @@ document.addEventListener('keydown', e => {
 });
 
 // Boot!
+if (location.pathname.startsWith('/rich-rally') && $('#hubBackLink')) {
+  $('#hubBackLink').style.display = 'inline-flex';
+}
 setupEmptyState();
 applyWorldUI();
 syncBackendProfile();

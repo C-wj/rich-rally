@@ -1,16 +1,35 @@
 // Authenticated REST API & Auto-Reconnecting Heartbeat WebSocket Client (Rummikub-grade)
 import { WS_CLIENT, WS_SERVER } from '@shared/protocol.js';
 
-const TOKEN_KEY = 'rr_auth_token';
+// Shared SSO token key with Rummikub so both games stay automatically signed in under the same origin
+const TOKEN_KEY = 'rummikub-auth-token';
+const LEGACY_TOKEN_KEY = 'rr_auth_token';
+
+export function getAppBase() {
+  return location.pathname.startsWith('/rich-rally') ? '/rich-rally' : '';
+}
 
 export function getToken() {
-  try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; }
+  try {
+    const unified = localStorage.getItem(TOKEN_KEY);
+    if (unified) return unified;
+    const legacy = localStorage.getItem(LEGACY_TOKEN_KEY);
+    if (legacy) {
+      localStorage.setItem(TOKEN_KEY, legacy);
+      localStorage.removeItem(LEGACY_TOKEN_KEY);
+      return legacy;
+    }
+    return '';
+  } catch {
+    return '';
+  }
 }
 
 export function setToken(token) {
   try {
     if (token) localStorage.setItem(TOKEN_KEY, token);
     else localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
   } catch {}
 }
 
@@ -19,7 +38,7 @@ async function request(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(path, { ...opts, headers });
+  const res = await fetch(`${getAppBase()}${path}`, { ...opts, headers });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
     const e = new Error(err.error || `HTTP ${res.status}`);
@@ -90,7 +109,7 @@ export function createGameSocket({ onMessage, onStatus }) {
 
     setStatus('connecting');
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const sock = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(token)}`);
+    const sock = new WebSocket(`${proto}://${location.host}${getAppBase()}/ws?token=${encodeURIComponent(token)}`);
     ws = sock;
 
     sock.onopen = () => {

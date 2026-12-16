@@ -5,6 +5,7 @@ import path from 'node:path';
 
 const scryptAsync = promisify(scrypt);
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
+const UPSTREAM_CACHE_TTL_MS = 20_000;
 
 function b64url(buf) {
   return Buffer.from(buf).toString('base64url');
@@ -52,14 +53,108 @@ export function loadOrCreateSecret(dbPath) {
   }
 }
 
-export function createAuth(store, tokenSecret) {
+export function createAuth(store, tokenSecret, upstreamUrl = '') {
+  const upstream = String(upstreamUrl || '').trim().replace(/\/$/, '');
+
+  // ---------- UNIFIED UPSTREAM AUTH MODE (Delegates to Rummikub Auth Server) ----------
+  if (upstream) {
+    const tokenCache = new Map(); // token -> { userId, exp }
+
+    async function callUpstream(method, apiPath, body, bearerToken = '') {
+      const headers = { Accept: 'application/json' };
+      if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      const res = await fetch(`${upstream}${apiPath}`, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined
+      });
+      const data = await res.json().catch(() => ({}));
+      const errMsg = data?.error?.message || data?.error || `认证服务异常 (${res.status})`;
+      return { ok: res.ok, status: res.status, data, errMsg };
+    }
+
+    function invalidateToken(tok) {
+      if (tok) tokenCache.delete(tok);
+    }
+
+    async function verifyToken(token) {
+      if (!token || typeof token !== 'string') return null;
+      const cached = tokenCache.get(token);
+      if (cached && cached.exp > Date.now()) {
+        const local = store.getUserById(cached.userId);
+        if (local) return local;
+      }
+      try {
+        const res = await callUpstream('GET', '/api/auth/me', undefined, token);
+        if (!res.ok || !res.data?.user?.id) {
+          tokenCache.delete(token);
+          return null;
+        }
+        const synced = store.syncExternalUser(res.data.user);
+        tokenCache.set(token, { userId: synced.id, exp: Date.now() + UPSTREAM_CACHE_TTL_MS });
+        if (tokenCache.size > 2000) {
+          const now = Date.now();
+          for (const [k, v] of tokenCache.entries()) if (v.exp <= now) tokenCache.delete(k);
+        }
+        return synced;
+      } catch {
+        return null;
+      }
+    }
+
+    async function createGuest(nickname) {
+      const res = await callUpstream('POST', '/api/auth/guest', { nickname });
+      if (!res.ok || !res.data?.user?.id || !res.data?.token) {
+        throw new Error(res.errMsg);
+      }
+      const user = store.syncExternalUser(res.data.user);
+      tokenCache.set(res.data.token, { userId: user.id, exp: Date.now() + UPSTREAM_CACHE_TTL_MS });
+      return { user, token: res.data.token };
+    }
+
+    async function register({ currentToken, nickname, email, password }) {
+      const res = await callUpstream('POST', '/api/auth/register', { nickname, email, password }, currentToken || '');
+      if (!res.ok || !res.data?.user?.id || !res.data?.token) {
+        return { ok: false, message: res.errMsg };
+      }
+      invalidateToken(currentToken);
+      const user = store.syncExternalUser(res.data.user);
+      tokenCache.set(res.data.token, { userId: user.id, exp: Date.now() + UPSTREAM_CACHE_TTL_MS });
+      return { ok: true, user, token: res.data.token };
+    }
+
+    async function login({ email, password }) {
+      const res = await callUpstream('POST', '/api/auth/login', { email, password });
+      if (!res.ok || !res.data?.user?.id || !res.data?.token) {
+        return { ok: false, message: res.errMsg };
+      }
+      const user = store.syncExternalUser(res.data.user);
+      tokenCache.set(res.data.token, { userId: user.id, exp: Date.now() + UPSTREAM_CACHE_TTL_MS });
+      return { ok: true, user, token: res.data.token };
+    }
+
+    async function updateNickname(userId, nickname, currentToken) {
+      const res = await callUpstream('PATCH', '/api/auth/me', { nickname }, currentToken || '');
+      if (!res.ok || !res.data?.user?.id) {
+        return { ok: false, message: res.errMsg };
+      }
+      invalidateToken(currentToken);
+      const user = store.syncExternalUser(res.data.user);
+      return { ok: true, user };
+    }
+
+    return { mode: 'upstream', upstream, verifyToken, createGuest, register, login, updateNickname };
+  }
+
+  // ---------- LOCAL STANDALONE AUTH MODE ----------
   function signToken(userId) {
     const payload = b64url(JSON.stringify({ sub: userId, exp: Date.now() + TOKEN_TTL_MS }));
     const sig = createHmac('sha256', tokenSecret).update(payload).digest('base64url');
     return `${payload}.${sig}`;
   }
 
-  function verifyToken(token) {
+  async function verifyToken(token) {
     if (!token || typeof token !== 'string') return null;
     const parts = token.split('.');
     if (parts.length !== 2) return null;
@@ -77,7 +172,7 @@ export function createAuth(store, tokenSecret) {
     }
   }
 
-  function createGuest(nickname) {
+  async function createGuest(nickname) {
     const id = `u_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const name = cleanNickname(nickname, `玩家${id.slice(-4)}`);
     const user = store.createUser({ id, nickname: name, authType: 'guest' });
@@ -135,11 +230,11 @@ export function createAuth(store, tokenSecret) {
     return { ok: true, user, token: signToken(user.id) };
   }
 
-  function updateNickname(userId, nickname) {
+  async function updateNickname(userId, nickname) {
     const name = cleanNickname(nickname, '');
     if (!name) return { ok: false, message: '昵称不能为空' };
     return { ok: true, user: store.updateUserNickname(userId, name) };
   }
 
-  return { signToken, verifyToken, createGuest, register, login, updateNickname };
+  return { mode: 'local', signToken, verifyToken, createGuest, register, login, updateNickname };
 }
