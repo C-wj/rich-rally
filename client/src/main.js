@@ -110,6 +110,18 @@ function toast(html) {
   setTimeout(() => d.classList.add('out'), 2100);
   setTimeout(() => d.remove(), 2400);
 }
+function floatText(tileIdx, text, kind = 'gain') {
+  const layer = $('#fxLayer');
+  if (!layer || !scene3d || !scene3d.inMatch) return;
+  const pt = scene3d.projectTileToScreen(tileIdx, 1.75);
+  const el = document.createElement('div');
+  el.className = `fx-float ${kind}`;
+  el.textContent = text;
+  el.style.left = `${Math.round(pt.x)}px`;
+  el.style.top = `${Math.round(pt.y)}px`;
+  layer.appendChild(el);
+  setTimeout(() => el.remove(), 1150);
+}
 function modal({ title, color, body, buttons }) {
   const g = GEN;
   return new Promise(res => {
@@ -128,6 +140,7 @@ function modal({ title, color, body, buttons }) {
 function showTip(text) { $('#tipText').textContent = text; $('#tip').classList.add('show'); }
 function hideTip() { $('#tip').classList.remove('show'); }
 
+const CHAR_ICONS = ['🧢', '🎩', '🎀', '🐱'];
 function renderHUD() {
   if (!S) return;
   const me = S.players[0];
@@ -136,8 +149,8 @@ function renderHUD() {
   $('#scoreList').innerHTML = S.players.map(p => {
     const n = S.tiles.filter(t => t.owner === p.id).length;
     return `<div class="score-row ${p.id === S.turn && !S.over ? 'active' : ''} ${p.dead ? 'dead' : ''}">
-      <span class="sr-dot" style="background:${p.color}"></span>
-      <span class="sr-name">${p.name}${p.human ? '(你)' : ''}${p.jail ? '🔒' : ''}</span>
+      <span class="sr-dot" style="background:${p.color}">${CHAR_ICONS[p.id % 4]}</span>
+      <span class="sr-name">${p.name}${p.human ? '(你)' : ''}${p.jail ? '🔒' : ''}${p.shields > 0 ? '🛡️' : ''}</span>
       <span class="sr-cash">${p.dead ? '破产' : fmt(p.cash)}</span>
       <span class="sr-prop">${n}地</span>
     </div>`;
@@ -523,6 +536,8 @@ async function aiPlayCards(p) {
     const tg = S.tiles.filter(t => t.type === 'p' && t.owner >= 0 && t.owner !== p.id && t.level > 0).sort((a, b) => b.level - a.level)[0];
     if (tg && Math.random() < 0.42) {
       tg.level--; scene3d.updateTile(tg.i); sfx.pay();
+      scene3d.burstExplosion(tg.i);
+      floatText(tg.i, '💣 拆毁!', 'loss');
       toast(`${nm(p)} 拆毁了 ${tg.name} 一层建筑！`);
       triggerBomberRelic(p); triggerSharkRelic(p);
       renderHUD(); await wait(500);
@@ -532,6 +547,7 @@ async function aiPlayCards(p) {
         const t = S.tiles[(foes[rand(foes.length)].pos + 2 + rand(4)) % N_TILES];
         if (validTarget('block', t)) {
           t.block = true; scene3d.updateTile(t.i);
+          floatText(t.i, '🚧 路障!', 'info');
           toast(`${nm(p)} 在 ${t.name} 放了路障！`);
           triggerBomberRelic(p); renderHUD(); await wait(460);
         }
@@ -641,6 +657,8 @@ async function move(p, steps) {
       passedStart = true;
       const sal = SALARY * (hasRelic(p, 'double_sal') ? 2 : 1);
       p.cash += sal; sfx.coin();
+      scene3d.burstCoins(0, 16);
+      floatText(0, `+¥${fmt(sal)}`, 'gain');
       toast(`${nm(p)} 经过起点，领薪 ¥${fmt(sal)}`);
       if (p.debt > 0) {
         const rep = Math.min(600, p.debt);
@@ -654,6 +672,8 @@ async function move(p, steps) {
     const t = S.tiles[p.pos];
     if (t.block) {
       t.block = false; scene3d.updateTile(t.i); sfx.pay();
+      scene3d.burstExplosion(t.i);
+      floatText(t.i, '🚧 拦停!', 'loss');
       if (s < steps - 1) { toast(`${nm(p)} 被路障拦下了！`); break; }
     }
   }
@@ -724,6 +744,8 @@ async function landProp(p, t) {
       p.cash -= cost; t.owner = p.id;
       t.level = hasRelic(p, 'land_god') ? 1 : 0;
       sfx.build(); scene3d.updateTile(t.i);
+      scene3d.burstConfetti(t.i, parseInt(p.color.slice(1), 16), 18);
+      floatText(t.i, `🏡 购入!`, 'info');
       toast(`${nm(p)} 买下 ${t.name}${t.level ? '（🌟直接升小屋！）' : ''}`);
     }
   } else if (t.owner === p.id) {
@@ -739,7 +761,12 @@ async function landProp(p, t) {
           buttons: [{ label: '下次', v: 'n' }, { label: `升级 ¥${fmt(c)}`, kind: 'green', v: 'y' }]
         }) === 'y'
       : p.cash - c >= 2200;
-    if (yes) { p.cash -= c; t.level++; sfx.build(); scene3d.updateTile(t.i); toast(`${nm(p)} 把 ${t.name} 升为${LEVEL_NAMES[t.level]}！`); }
+    if (yes) {
+      p.cash -= c; t.level++; sfx.build(); scene3d.updateTile(t.i);
+      scene3d.burstConfetti(t.i, 0xffd426, 22);
+      floatText(t.i, `🏗️ ${LEVEL_NAMES[t.level]}!`, 'gain');
+      toast(`${nm(p)} 把 ${t.name} 升为${LEVEL_NAMES[t.level]}！`);
+    }
   } else {
     const o = S.players[t.owner];
     let r = rentOf(t);
@@ -758,10 +785,13 @@ async function landProp(p, t) {
 
     if (free) {
       p.shields--; sfx.coin();
+      scene3d.burstShield(t.i);
+      floatText(t.i, '🛡️ 免租!', 'info');
       toast(`${nm(p)} 消耗免租盾，免付 ¥${fmt(r)}！`);
       if (hasRelic(p, 'aegis')) {
         const refl = Math.min(1000, o.cash);
         o.cash -= refl; p.cash += refl;
+        floatText(o.pos, `-¥${fmt(refl)}`, 'loss');
         toast(`🛡️ 反甲金钟罩：倒扣 ${nm(o)} ¥${fmt(refl)}！`);
       }
     } else if (await pay(p, r, o)) {
@@ -849,11 +879,15 @@ async function pay(p, amt, to) {
     if (to) to.cash += p.cash;
     p.cash = 0; p.dead = true; p.outAt = S.round * 10 + p.id;
     S.tiles.forEach(t => { if (t.owner === p.id) { t.owner = -1; t.level = 0; scene3d.updateTile(t.i); } });
-    sfx.pay(); toast(`💥 ${nm(p)} 破产出局！`);
+    sfx.pay(); scene3d.burstExplosion(p.pos);
+    floatText(p.pos, '💥 破产!', 'loss');
+    toast(`💥 ${nm(p)} 破产出局！`);
     renderHUD(); return false;
   }
   p.cash -= amt;
-  if (to) to.cash += amt;
+  floatText(p.pos, `-¥${fmt(amt)}`, 'loss');
+  if (amt >= 1500) scene3d.shake(0.24);
+  if (to) { to.cash += amt; scene3d.burstCoins(to.pos, 10); floatText(to.pos, `+¥${fmt(amt)}`, 'gain'); }
   sfx.pay(); renderHUD(); return true;
 }
 
@@ -968,14 +1002,17 @@ async function playHandCard(handIdx) {
     const empties = S.tiles.filter(t => t.type === 'p' && t.owner === -1);
     const dest = empties.length ? empties[rand(empties.length)].i : 0;
     if (c.up) p.tempBuyDisc = 500;
+    scene3d.burstPortal(p.pos);
     p.pos = dest; scene3d.syncPlayers(p.id);
+    scene3d.burstPortal(dest);
+    floatText(dest, '🌀 瞬移!', 'info');
     toast(`🌀 瞬移至【${S.tiles[dest].name}】！`);
     return rollAndMove(p, 0, false).catch(onErr);
   }
 
-  if (c.id === 'cash_in') { const g = c.up ? 1500 : 850; p.cash += g; toast(`💵 获得 ¥${fmt(g)}！`); }
-  else if (c.id === 'shield') { const g = c.up ? 2 : 1; p.shields += g; toast(`🛡️ 获得 ${g} 层免租护盾！`); }
-  else if (c.id === 'dividend') { const n = S.tiles.filter(t => t.owner === p.id).length; const g = Math.max(400, n * (c.up ? 650 : 400)); p.cash += g; toast(`📈 地产分红 ¥${fmt(g)}！`); }
+  if (c.id === 'cash_in') { const g = c.up ? 1500 : 850; p.cash += g; scene3d.burstCoins(p.pos, 12); floatText(p.pos, `+¥${fmt(g)}`, 'gain'); toast(`💵 获得 ¥${fmt(g)}！`); }
+  else if (c.id === 'shield') { const g = c.up ? 2 : 1; p.shields += g; scene3d.burstShield(p.pos); floatText(p.pos, `🛡️ +${g}盾`, 'info'); toast(`🛡️ 获得 ${g} 层免租护盾！`); }
+  else if (c.id === 'dividend') { const n = S.tiles.filter(t => t.owner === p.id).length; const g = Math.max(400, n * (c.up ? 650 : 400)); p.cash += g; scene3d.burstCoins(p.pos, 14); floatText(p.pos, `+¥${fmt(g)}`, 'gain'); toast(`📈 地产分红 ¥${fmt(g)}！`); }
   else if (c.id === 'draw2') { p.energy += c.up ? 2 : 1; drawCards(p, c.up ? 3 : 2); toast(`✨ 抽 ${c.up ? 3 : 2} 牌且 +${c.up ? 2 : 1}⚡！`); }
   else if (c.id === 'salvage') {
     if (p.hand.length) { discardCardFromHand(p, rand(p.hand.length), true); p.cash += c.up ? 1450 : 900; drawCards(p, 1); toast(`♻️ 弃牌变现 ¥${c.up ? 1450 : 900} 并抽 1 牌！`); }
@@ -1012,12 +1049,12 @@ function onTileClick(i) {
   const t = S.tiles[i], p = S.players[0];
   if (!validTarget(S.target, t)) return toast('不能选这个格子');
   const kind = S.target, c = consumeHandCard(p, S.targetCardIdx);
-  if (kind === 'block') { t.block = true; if (c.up) p.cash += 350; scene3d.updateTile(i); toast(`🚧 在 ${t.name} 放了路障`); }
-  else if (kind === 'demolish') { t.level = Math.max(0, t.level - (c.up ? 2 : 1)); scene3d.updateTile(i); triggerSharkRelic(p); sfx.pay(); toast(`💣 拆毁 ${t.name} 建筑！`); }
-  else if (kind === 'free_up') { t.level++; scene3d.updateTile(i); sfx.build(); toast(`🏗️ ${t.name} 免费升为${LEVEL_NAMES[t.level]}！`); }
+  if (kind === 'block') { t.block = true; if (c.up) p.cash += 350; scene3d.updateTile(i); floatText(i, '🚧 路障!', 'info'); toast(`🚧 在 ${t.name} 放了路障`); }
+  else if (kind === 'demolish') { t.level = Math.max(0, t.level - (c.up ? 2 : 1)); scene3d.updateTile(i); scene3d.burstExplosion(i); floatText(i, '💣 拆毁!', 'loss'); triggerSharkRelic(p); sfx.pay(); toast(`💣 拆毁 ${t.name} 建筑！`); }
+  else if (kind === 'free_up') { t.level++; scene3d.updateTile(i); scene3d.burstConfetti(i, 0x4ade80, 20); floatText(i, `🏗️ ${LEVEL_NAMES[t.level]}!`, 'gain'); sfx.build(); toast(`🏗️ ${t.name} 免费升为${LEVEL_NAMES[t.level]}！`); }
   else if (kind === 'takeover') {
     const old = S.players[t.owner], cost = Math.round(t.price * (c.up ? 1 : 1.2));
-    p.cash -= cost; old.cash += cost; t.owner = p.id; scene3d.updateTile(i); triggerSharkRelic(p); sfx.build();
+    p.cash -= cost; old.cash += cost; t.owner = p.id; scene3d.updateTile(i); scene3d.burstConfetti(i, 0xc084fc, 22); floatText(i, '🤝 收购!', 'info'); triggerSharkRelic(p); sfx.build();
     toast(`🤝 强行收购 ${t.name}！`);
   }
   cancelTarget();
