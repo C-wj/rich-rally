@@ -1,5 +1,5 @@
 # Stage 1: Build Vite + Three.js frontend
-FROM node:22-slim AS builder
+FROM node:22-slim AS client-builder
 WORKDIR /app
 
 COPY package.json ./
@@ -10,17 +10,24 @@ RUN npm --prefix client ci --registry=https://registry.npmmirror.com
 COPY client ./client
 RUN npm --prefix client run build
 
-# Stage 2: Production Express + SQLite + WebSocket server
+# Stage 2: Build server dependencies (includes native better-sqlite3 build tools)
+FROM node:22-slim AS server-builder
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
+COPY server/package.json server/package-lock.json ./server/
+RUN npm --prefix server ci --omit=dev --registry=https://registry.npmmirror.com
+
+# Stage 3: Clean production runtime
 FROM node:22-slim
 WORKDIR /app
 
 COPY package.json ./
 COPY shared ./shared
-COPY server/package.json server/package-lock.json ./server/
-RUN npm --prefix server ci --omit=dev --registry=https://registry.npmmirror.com
-
+COPY server/package.json ./server/
+COPY --from=server-builder /app/server/node_modules ./server/node_modules
 COPY server/src ./server/src
-COPY --from=builder /app/client/dist ./client/dist
+COPY --from=client-builder /app/client/dist ./client/dist
 
 ENV NODE_ENV=production \
     PORT=3001 \
