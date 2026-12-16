@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+<title>超能大富翁 · RICH RALLY（3D 肉鸽卡牌全栈版）</title>
+</head>
+<body>
+<div id="app">
+  <!-- LIVE THREE.JS 3D WEBGL CANVAS -->
+  <div id="glWrap"></div>
+
+  <!-- TOP-RIGHT PERSISTENT POWER-RALLY CONTROLS -->
+  <div class="top-right-nav">
+    <button class="nav-pill-dark" id="saveCloudBtn" style="display:none" title="保存当前对局到后端云端">💾 云存档</button>
+    <button class="nav-pill-dark" id="viewDeckBtn" style="display:none">📚 牌库 (8)</button>
+    <button class="nav-circle" id="camBtn" title="切换 3D 视角">📷</button>
+    <button class="nav-circle" id="soundBtn" title="开关音效">🔊</button>
+    <button class="nav-circle" id="restartBtn" title="返回标题">↻</button>
+  </div>
+
+  <!-- LIVE 3D TITLE SCREEN -->
+  <div class="title-screen" id="titleScreen">
+    <div class="ts-top">
+      <div class="ts-mini-brand">
+        <span class="ts-dot-badge">🎲</span>
+        <span>超能大富翁 · RICH RALLY</span>
+        <span class="server-dot" id="serverDot" title="后端服务连接状态">● 连接中</span>
+      </div>
+    </div>
+
+    <div class="ts-main">
+      <!-- Tilted Comic Arcade Logo SVG -->
+      <svg class="ts-logo" viewBox="0 0 380 148" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="tG1" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#ffffff"/><stop offset="65%" stop-color="#dbeafe"/><stop offset="100%" stop-color="#7dd3fc"/>
+          </linearGradient>
+          <linearGradient id="tG2" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#fff066"/><stop offset="55%" stop-color="#ffd426"/><stop offset="100%" stop-color="#ff8c00"/>
+          </linearGradient>
+        </defs>
+        <g transform="rotate(-6 190 74)">
+          <polygon points="18,46 66,26 48,10 112,24 190,6 268,24 334,12 316,38 368,46 322,76 356,112 292,108 220,136 150,118 72,134 52,102 10,98 44,68" fill="#ff3b5c" stroke="#141736" stroke-width="5" stroke-linejoin="round"/>
+          <text x="184" y="64" text-anchor="middle" font-size="56" font-weight="900" font-style="italic" fill="url(#tG1)" stroke="#141736" stroke-width="11" paint-order="stroke" letter-spacing="2">RICH</text>
+          <text x="176" y="122" text-anchor="middle" font-size="58" font-weight="900" font-style="italic" fill="url(#tG2)" stroke="#141736" stroke-width="12" paint-order="stroke" letter-spacing="2">RALLY</text>
+          <g transform="translate(308,88) rotate(14)">
+            <rect x="-20" y="-20" width="40" height="40" rx="9" fill="#d9ff2b" stroke="#141736" stroke-width="4"/>
+            <circle cx="-8" cy="-8" r="3.8" fill="#141736"/><circle cx="8" cy="8" r="3.8" fill="#141736"/><circle cx="0" cy="0" r="4.2" fill="#ef4444"/>
+          </g>
+        </g>
+      </svg>
+
+      <!-- Player Profile Row -->
+      <div class="profile-bar">
+        <span class="pf-label">👤 昵称</span>
+        <input id="playerNameInput" class="pf-input" type="text" maxlength="16" value="小福" />
+        <span class="pf-stat" id="profileStat">🏆0胜 · 💎120</span>
+      </div>
+
+      <!-- Live 3D World Switcher -->
+      <div class="map-selector">
+        <button class="map-arrow" id="prevMapBtn">‹</button>
+        <div class="map-info">
+          <span id="mapEmoji">🌅</span>
+          <strong id="mapName">落日海港</strong>
+          <span class="map-tag" id="mapTag">经典热土</span>
+        </div>
+        <button class="map-arrow" id="nextMapBtn">›</button>
+      </div>
+
+      <!-- Difficulty Segmented Pill -->
+      <div class="diff-group">
+        <button class="diff-btn active" data-diff="casual">休闲</button>
+        <button class="diff-btn" data-diff="normal">标准</button>
+        <button class="diff-btn" data-diff="master">大师</button>
+      </div>
+
+      <!-- Primary Arcade CTAs -->
+      <div class="ts-cta-row">
+        <button class="arcade-btn yellow" id="startRogueBtn">🏆 肉鸽开局</button>
+        <button class="arcade-btn indigo" id="startQuickBtn">▶ 快速对战</button>
+      </div>
+
+      <!-- Full-Stack Online Features Row -->
+      <div class="ts-sub-row">
+        <button class="sub-arcade-btn" id="resumeSaveBtn" style="display:none">📂 继续云存档</button>
+        <button class="sub-arcade-btn" id="leaderboardBtn">🏆 富豪榜</button>
+        <button class="sub-arcade-btn" id="lobbyBtn">🌐 联机大厅</button>
+      </div>
+    </div>
+
+    <div class="ts-bottom">
+      <span>🎯 36格 3D 岛屿 · 19张可锻造(+)卡牌 · 14件遗物 · 5大流派</span>
+      <span>拖拽可旋转视角 · 空格掷骰</span>
+    </div>
+  </div>
+
+  <!-- IN-GAME ARCADE HUD -->
+  <div class="hud-shell" id="hudShell">
+    <div class="tl-panel">
+      <div class="score-box">
+        <div class="score-head">
+          <span id="roundHead">第 1 回合</span>
+          <b id="inflHead">租金 ×1</b>
+        </div>
+        <div id="scoreList"></div>
+      </div>
+
+      <div class="energy-box">
+        <div class="eb-top">
+          <span>⚡ 行动能量</span>
+          <span class="eb-key" id="energyText">2 / 2</span>
+        </div>
+        <div class="eb-bar"><div class="eb-fill" id="energyFill" style="width:100%"></div></div>
+        <div class="eb-sub">
+          <span id="pileText">抽5 · 弃0</span>
+          <span id="shieldText">🛡️ 0层</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="tc-panel">
+      <div class="turn-capsule" id="turnCapsule">
+        <span class="tc-orb" id="tcOrb" style="background:#00d4ff">🎲</span>
+        <span id="tcText">小福 · 你的回合</span>
+      </div>
+      <div class="relics-row" id="relicsRow"></div>
+    </div>
+
+    <div class="toasts" id="toasts"></div>
+    <div class="tip" id="tip"><span id="tipText"></span><button id="tipCancel">取消</button></div>
+
+    <div class="bottom-dock">
+      <div class="hand-dock" id="handDock"></div>
+      <button class="roll-cta ready" id="rollBtn">🎲 掷骰子</button>
+    </div>
+  </div>
+
+  <!-- ARCADE MODAL -->
+  <div class="mask" id="mask"><div class="modal" id="modal"></div></div>
+</div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

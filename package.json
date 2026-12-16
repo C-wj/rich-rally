@@ -1,0 +1,17 @@
+{
+  "name": "rich-rally",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "超能大富翁 · RICH RALLY — Three.js 3D 卡通渲染肉鸽卡牌大富翁（前后端全栈版）",
+  "scripts": {
+    "install:all": "npm install && npm --prefix server install && npm --prefix client install",
+    "dev": "concurrently -n API,WEB -c cyan,yellow \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "build": "npm --prefix client run build",
+    "start": "npm --prefix server start",
+    "test:api": "node server/src/smokeTest.js"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  }
+}
