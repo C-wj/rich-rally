@@ -14,9 +14,11 @@ RUN npm --prefix client run build
 FROM node:22-slim AS server-builder
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
+RUN sed -i 's|deb.debian.org|mirrors.cloud.tencent.com|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || true \
+    && sed -i 's|deb.debian.org|mirrors.cloud.tencent.com|g' /etc/apt/sources.list 2>/dev/null || true \
+    && apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
 COPY server/package.json server/package-lock.json ./server/
-RUN npm --prefix server ci --omit=dev --registry=https://registry.npmmirror.com
+RUN npm_config_disturl=https://npmmirror.com/mirrors/node npm --prefix server ci --omit=dev --registry=https://registry.npmmirror.com
 
 # Stage 3: Clean production runtime
 FROM node:22-slim
