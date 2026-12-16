@@ -53,11 +53,12 @@ function openWS(token) {
 }
 
 try {
-  // 1. Health check
+  // 1. Health check (includes live room/match stats for safe deploys)
   const health = await req('/api/health');
   assert.equal(health.status, 200);
   assert.equal(health.data.ok, true);
   assert.equal(health.data.db, 'sqlite');
+  assert.equal(health.data.live.playingRooms, 0);
 
   // 2. Guest creation + seamless upgrade to formal account (preserves userId & match stats)
   const g1 = await req('/api/auth/guest', { method: 'POST', body: JSON.stringify({ nickname: '房主小福' }) });

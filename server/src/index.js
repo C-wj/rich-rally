@@ -92,6 +92,7 @@ export function createServerApp(options = {}) {
       db: info.engine,
       authMode: auth.mode,
       counts: info.counts,
+      live: roomManager.getLiveStats(),
       serverNow: Date.now(),
       time: new Date().toISOString()
     });

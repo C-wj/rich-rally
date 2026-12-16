@@ -555,21 +555,40 @@ export class Scene3D {
     const ctx = c.getContext('2d');
     const isProp = t.type === 'p';
     const owner = isProp && t.owner >= 0 ? S.players[t.owner] : null;
+    const isMine = Boolean(owner && owner.human);
+    const charIcons = ['🧢', '🎩', '🎀', '🐱'];
 
-    ctx.fillStyle = '#141736';
+    ctx.fillStyle = isMine ? '#ffd426' : (owner ? owner.color : '#141736');
     ctx.fillRect(0, 0, 256, 256);
 
-    ctx.fillStyle = owner ? '#fffef2' : (isProp ? '#fffdf8' : SPECIAL_COLORS[t.type]);
-    ctx.beginPath(); ctx.roundRect(10, 10, 236, 236, 20); ctx.fill();
+    ctx.fillStyle = isMine ? '#f0fdf4' : (owner ? '#fffef2' : (isProp ? '#fffdf8' : SPECIAL_COLORS[t.type]));
+    ctx.beginPath(); ctx.roundRect(12, 12, 232, 232, 18); ctx.fill();
 
     if (isProp) {
       // Zone color header with subtle sheen
       ctx.fillStyle = ZONES[t.zone];
-      ctx.beginPath(); ctx.roundRect(14, 14, 228, 60, [15, 15, 4, 4]); ctx.fill();
+      ctx.beginPath(); ctx.roundRect(16, 16, 224, 58, [14, 14, 4, 4]); ctx.fill();
       ctx.fillStyle = 'rgba(255,255,255,0.22)';
-      ctx.fillRect(18, 16, 220, 16);
+      ctx.fillRect(20, 18, 216, 15);
       ctx.fillStyle = '#141736';
-      ctx.fillRect(14, 72, 228, 6);
+      ctx.fillRect(16, 72, 224, 6);
+
+      // Owner badge in top-left corner ("我" for your properties, character emoji for opponents)
+      if (owner) {
+        ctx.fillStyle = isMine ? '#141736' : owner.color;
+        ctx.beginPath(); ctx.arc(46, 45, 24, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = isMine ? '#ffd426' : '#141736';
+        ctx.lineWidth = 5; ctx.stroke();
+        ctx.textAlign = 'center';
+        if (isMine) {
+          ctx.fillStyle = '#ffd426';
+          ctx.font = '900 28px sans-serif';
+          ctx.fillText('我', 46, 55);
+        } else {
+          ctx.font = '26px sans-serif';
+          ctx.fillText(charIcons[owner.id % 4], 46, 54);
+        }
+      }
 
       // Stars if built
       if (owner && t.level > 0) {
@@ -579,8 +598,8 @@ export class Scene3D {
         ctx.font = '900 28px sans-serif';
         ctx.textAlign = 'center';
         const stars = '★'.repeat(t.level);
-        ctx.strokeText(stars, 128, 56);
-        ctx.fillText(stars, 128, 56);
+        ctx.strokeText(stars, 150, 56);
+        ctx.fillText(stars, 150, 56);
       }
 
       // Property name
@@ -592,10 +611,10 @@ export class Scene3D {
       // Price / Rent capsule
       ctx.fillStyle = owner ? owner.color : '#171a38';
       ctx.beginPath(); ctx.roundRect(24, 170, 208, 58, 24); ctx.fill();
-      ctx.strokeStyle = '#141736'; ctx.lineWidth = 5; ctx.stroke();
+      ctx.strokeStyle = isMine ? '#ffd426' : '#141736'; ctx.lineWidth = isMine ? 6 : 5; ctx.stroke();
       ctx.fillStyle = owner ? '#141736' : '#ffd426';
-      ctx.font = '900 33px sans-serif';
-      ctx.fillText(owner ? `租${fmt(this.cb.getRentOf(t))}` : `¥${fmt(t.price)}`, 128, 211);
+      ctx.font = '900 32px sans-serif';
+      ctx.fillText(owner ? `${isMine ? '★' : ''}租${fmt(this.cb.getRentOf(t))}` : `¥${fmt(t.price)}`, 128, 211);
     } else {
       // Special tile glossy inner ring
       ctx.strokeStyle = 'rgba(255,255,255,0.45)';
@@ -797,9 +816,20 @@ export class Scene3D {
     if (t.type !== 'p') return;
     while (tm.bldgGroup.children.length) tm.bldgGroup.remove(tm.bldgGroup.children[0]);
     if (t.owner >= 0) {
-      const col = S.players[t.owner].color;
+      const ownerObj = S.players[t.owner];
+      const col = ownerObj.color;
       const winMat = new THREE.MeshBasicMaterial({ color: 0xfff3a0 });
       const doorMat = this.toonMat(0x7c4a21);
+
+      // Colored ownership base pad under building (with gold border for your own properties)
+      const basePad = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.06, 1.04), this.toonMat(col));
+      basePad.position.y = 0.03;
+      tm.bldgGroup.add(basePad);
+      if (ownerObj.human) {
+        const myTrim = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.04, 1.12), new THREE.MeshBasicMaterial({ color: 0xffd426 }));
+        myTrim.position.y = 0.02;
+        tm.bldgGroup.add(myTrim);
+      }
 
       if (t.level === 0) {
         // Owner flag + cute picket fence posts
@@ -1417,15 +1447,18 @@ export class Scene3D {
 
     const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2();
     el.addEventListener('click', e => {
-      if (this.dragDist > 10) return;
+      if (this.dragDist > 10 || !this.inMatch) return;
       const S = this.cb.getState();
-      if (!S || S.phase !== 'target') return;
+      if (!S) return;
       const rect = el.getBoundingClientRect();
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, this.camera);
       const hits = raycaster.intersectObjects(this.tileMeshes.map(t => t.block));
-      if (hits.length) this.cb.onTileClick(hits[0].object.userData.tileIdx);
+      if (!hits.length) return;
+      const idx = hits[0].object.userData.tileIdx;
+      if (S.phase === 'target') this.cb.onTileClick(idx);
+      else if (this.cb.onTileInspect) this.cb.onTileInspect(idx);
     });
   }
 

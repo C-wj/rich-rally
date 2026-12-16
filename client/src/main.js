@@ -78,7 +78,8 @@ const scene3d = new Scene3D($('#glWrap'), {
   getState: () => S,
   getRentOf: t => rentOf(t),
   isValidTarget: (kind, t) => validTarget(kind, t),
-  onTileClick: i => onTileClick(i)
+  onTileClick: i => onTileClick(i),
+  onTileInspect: i => showTileInspector(i)
 });
 
 // ---------- DECK ENGINE ----------
@@ -1711,11 +1712,73 @@ function onTileClick(i) {
 }
 function cancelTarget() { S.phase = 'human'; S.target = null; S.targetCardIdx = -1; hideTip(); renderHUD(); }
 
+let inspectorTimer = null;
+const SPECIAL_TIPS = {
+  start: '经过领薪 ¥1,800（停在起点额外奖 ¥1,000），过圈 3 选 1 扩充卡组！',
+  chance: '触发随机机会/命运事件（彩票、神秘卡包、免费铁匠、顺风车等）。',
+  tax: '按名下持有地产数量缴税（奢侈税为双倍）。',
+  shop: '肉鸽构筑商店：购买卡牌/遗物、¥700 锻造强化(+)、¥600 焚毁精简卡组。',
+  forge: '免费挑选牌库中任意 1 张卡牌永久强化为绿色「+」版本！',
+  jail: '进入监狱休整 1 回合（跳过下次行动）。',
+  park: '开启秘宝箱！从 3 件流派遗物中任选 1 件。',
+  bank: '稳健领取 ¥900 分红，或高杠杆贷款 +¥3,000（记 ¥2,400 债）。'
+};
+function hideTileInspector() {
+  const el = $('#tileInspector');
+  if (el) el.classList.remove('show');
+  if (inspectorTimer) { clearTimeout(inspectorTimer); inspectorTimer = null; }
+}
+function showTileInspector(idx) {
+  if (!S || $('#mask').classList.contains('show')) return;
+  const t = S.tiles[idx];
+  const el = $('#tileInspector');
+  if (!t || !el) return;
+  if (inspectorTimer) { clearTimeout(inspectorTimer); inspectorTimer = null; }
+
+  if (t.type === 'p') {
+    const owner = t.owner >= 0 ? S.players[t.owner] : null;
+    const isMine = Boolean(owner && owner.human);
+    const mono = owner && S.tiles.filter(x => x.type === 'p' && x.zone === t.zone).every(x => x.owner === owner.id);
+    const ownerTag = owner
+      ? `<span class="ti-owner" style="background:${owner.color}">${CHAR_ICONS[owner.id % 4]} ${isMine ? '你的地产' : owner.name}</span>`
+      : `<span class="ti-owner empty">无主空地</span>`;
+    el.innerHTML = `
+      <div class="ti-head" style="border-left:5px solid ${ZONES[t.zone]}">
+        <strong>${t.name}</strong>
+        ${ownerTag}
+        <button class="ti-close" id="tiCloseBtn">✕</button>
+      </div>
+      <div class="ti-body">
+        ${owner
+          ? `<span>等级：<b>${LEVEL_NAMES[t.level]}</b>${'★'.repeat(t.level)}</span>
+             <span>过路费：<b style="color:#ffd426">¥${fmt(rentOf(t))}</b>${mono ? ' (同色×2)' : ''}</span>
+             ${t.level < 3 ? `<span>升级费：¥${fmt(Math.round(t.price * 0.5))}</span>` : '<span>已满级摩天大楼</span>'}`
+          : `<span>购买价：<b style="color:#ffd426">¥${fmt(t.price)}</b></span>
+             <span>空地租金：¥${fmt(rentAt(t, 0, S.players[mySeatIdx()]))}</span>
+             <span>大楼租金：¥${fmt(rentAt(t, 3, S.players[mySeatIdx()]))}</span>`}
+        ${t.block ? '<span style="color:#fb7185">🚧 格上有路障</span>' : ''}
+      </div>`;
+  } else {
+    el.innerHTML = `
+      <div class="ti-head" style="border-left:5px solid #ffd426">
+        <strong>${t.name}</strong>
+        <span class="ti-owner empty">功能格</span>
+        <button class="ti-close" id="tiCloseBtn">✕</button>
+      </div>
+      <div class="ti-body"><span>${SPECIAL_TIPS[t.type] || '特殊事件格'}</span></div>`;
+  }
+  el.classList.add('show');
+  const cb = $('#tiCloseBtn');
+  if (cb) cb.onclick = hideTileInspector;
+  inspectorTimer = setTimeout(hideTileInspector, 4500);
+}
+
 function applyWorldUI() {
   const w = WORLDS[worldIdx];
   $('#mapEmoji').textContent = w.emoji;
   $('#mapName').textContent = w.name;
   $('#mapTag').textContent = w.tag;
+  if ($('#worldBtn')) $('#worldBtn').textContent = w.emoji;
   scene3d.setWorld(worldIdx);
 }
 
@@ -1723,6 +1786,7 @@ function backToTitle() {
   if (onlineMode && gameSocket?.isConnected()) {
     gameSocket.send(WS_CLIENT.ROOM_LEAVE);
   }
+  hideTileInspector();
   onlineMode = false;
   onlineRoom = null;
   onlineMeta = null;
@@ -1810,6 +1874,11 @@ if (powerBtn) {
     toast(on ? '🔋 已开启省电降温模式（30fps / 低功耗渲染）' : '✨ 已切换高画质模式（60fps / 柔光阴影）');
   };
 }
+$('#worldBtn').onclick = () => {
+  worldIdx = (worldIdx + 1) % WORLDS.length;
+  applyWorldUI();
+  toast(`${WORLDS[worldIdx].emoji} 切换世界：<b>${WORLDS[worldIdx].name}</b>`);
+};
 $('#camBtn').onclick = () => toast(`📷 切换视角：${scene3d.cycleCamera()}`);
 $('#soundBtn').onclick = e => { e.target.textContent = toggleSound() ? '🔊' : '🔇'; };
 $('#restartBtn').onclick = backToTitle;

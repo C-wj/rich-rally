@@ -602,10 +602,28 @@ export function createRoomManager({ auth, store, aiDelayMs = 1050, offlineGraceM
     });
   }
 
+  function getLiveStats() {
+    let playingRooms = 0;
+    let waitingRooms = 0;
+    let finishedRooms = 0;
+    for (const r of rooms.values()) {
+      if (r.status === ROOM_STATUS.PLAYING) playingRooms++;
+      else if (r.status === ROOM_STATUS.WAITING) waitingRooms++;
+      else finishedRooms++;
+    }
+    return {
+      totalRooms: rooms.size,
+      playingRooms,
+      waitingRooms,
+      finishedRooms,
+      onlineUsers: socketsByUser.size
+    };
+  }
+
   function closeAll() {
     for (const room of rooms.values()) clearRoomTimers(room);
     rooms.clear();
   }
 
-  return { attachRoomSocket, listPublicRooms, closeAll };
+  return { attachRoomSocket, listPublicRooms, getLiveStats, closeAll };
 }
