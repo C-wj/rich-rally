@@ -909,9 +909,10 @@ export class Scene3D {
       const torso = this.outlinedMesh(torsoGeo, p.color, 1.08);
       torso.position.y = 0.42; body.add(torso);
 
+      const pGoldMat = this.matGold.clone();
       const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.26, 0.08, 12), this.toonMat(0x141736));
       belt.position.y = 0.34; body.add(belt);
-      const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.09, 0.06), this.matGold);
+      const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.09, 0.06), pGoldMat);
       buckle.position.set(0, 0.34, 0.25); body.add(buckle);
 
       // Articulated arms with round hands
@@ -987,7 +988,7 @@ export class Scene3D {
         hatBrim.position.y = 0.32;
         const hatTop = this.outlinedMesh(new THREE.CylinderGeometry(0.28, 0.25, 0.34, 14), 0x1e1b4b, 1.07);
         hatTop.position.y = 0.49;
-        const hatBand = new THREE.Mesh(new THREE.CylinderGeometry(0.275, 0.265, 0.09, 14), this.matGold);
+        const hatBand = new THREE.Mesh(new THREE.CylinderGeometry(0.275, 0.265, 0.09, 14), pGoldMat);
         hatBand.position.y = 0.38;
         const bow = this.outlinedMesh(new THREE.BoxGeometry(0.22, 0.09, 0.08), 0xff3b5c, 1.1);
         bow.position.set(0, 0.6, 0.24);
@@ -1003,7 +1004,7 @@ export class Scene3D {
           band.rotation.y = bx > 0 ? -0.6 : 0.6;
           headGroup.add(bun, band);
         });
-        const clip = new THREE.Mesh(new THREE.OctahedronGeometry(0.08, 0), this.matGold);
+        const clip = new THREE.Mesh(new THREE.OctahedronGeometry(0.08, 0), pGoldMat);
         clip.position.set(0.2, 0.22, 0.27);
         headGroup.add(clip);
       } else {
@@ -1017,7 +1018,7 @@ export class Scene3D {
           inner.rotation.z = ex > 0 ? -0.24 : 0.24;
           headGroup.add(ear, inner);
         });
-        const bell = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 10), this.matGold);
+        const bell = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 10), pGoldMat);
         bell.position.set(0, 0.58, 0.24);
         body.add(bell);
       }
@@ -1066,15 +1067,58 @@ export class Scene3D {
       g.scale.setScalar(1.26);
       const p0 = tilePos3D(p.pos);
       g.position.set(p0.x, p0.y, p0.z);
+
+      // Collect per-player materials & outline meshes so opponents can cleanly turn translucent on your turn
+      const outlineMeshes = [];
+      const castMeshes = [];
+      const matSet = new Set();
+      const fadeMats = [];
+      [body, jailCage].forEach(root => {
+        root.traverse(obj => {
+          if (!obj.isMesh) return;
+          if (obj.material === this.outlineMat) {
+            outlineMeshes.push(obj);
+          } else {
+            if (obj.castShadow) castMeshes.push(obj);
+            if (obj.material && !matSet.has(obj.material)) {
+              matSet.add(obj.material);
+              fadeMats.push({
+                mat: obj.material,
+                baseOpacity: obj.material.opacity ?? 1,
+                baseTransparent: Boolean(obj.material.transparent)
+              });
+            }
+          }
+        });
+      });
+
       this.scene.add(g);
       this.playerModels.push({
         group: g, body, legL, legR, armL, armR, headGroup,
         ptr, turnRing, shieldRing, jailCage,
+        outlineMeshes, castMeshes, fadeMats, isGhost: false,
         targetPos: p0.clone(), hopT: 1
       });
     });
 
     this.arrangeTitleHeroes();
+  }
+
+  setPlayerGhost(pm, ghost) {
+    if (pm.isGhost === ghost) return;
+    pm.isGhost = ghost;
+    pm.outlineMeshes.forEach(m => { m.visible = !ghost; });
+    pm.castMeshes.forEach(m => { m.castShadow = !ghost; });
+    pm.fadeMats.forEach(entry => {
+      entry.mat.transparent = ghost ? true : entry.baseTransparent;
+      entry.mat.opacity = ghost ? entry.baseOpacity * 0.22 : entry.baseOpacity;
+      entry.mat.depthWrite = !ghost;
+      entry.mat.needsUpdate = true;
+    });
+    if (pm.shieldRing?.material) {
+      pm.shieldRing.material.opacity = ghost ? 0.18 : 0.78;
+    }
+    this.shadowDirty = true;
   }
 
   arrangeTitleHeroes() {
@@ -1477,13 +1521,25 @@ export class Scene3D {
       }
     });
 
-    // Articulated Q-Chibi character animations (squash-stretch hop, arm/leg swing, shield & jail)
+    // Articulated Q-Chibi character animations (squash-stretch hop, arm/leg swing, shield, jail & turn-clarity ghosting)
     if (S) {
+      const isMyActionTurn = this.inMatch && !S.over && Boolean(S.players[S.turn]?.human) && (S.phase === 'human' || S.phase === 'target');
       this.playerModels.forEach((pm, i) => {
         const p = S.players[i];
         pm.group.visible = !p.dead;
         if (p.dead) return;
         pm.group.position.lerp(pm.targetPos, Math.min(1, dt * 13));
+
+        // During your turn, make other players compact & translucent so they never block board tiles
+        const ghostOther = isMyActionTurn && i !== S.turn;
+        this.setPlayerGhost(pm, ghostOther);
+        if (this.inMatch) {
+          const targetScale = ghostOther ? 0.68 : 1.26;
+          const curScale = pm.group.scale.x;
+          if (Math.abs(curScale - targetScale) > 0.005) {
+            pm.group.scale.setScalar(THREE.MathUtils.lerp(curScale, targetScale, Math.min(1, dt * 10)));
+          }
+        }
 
         if (pm.hopT < 1) {
           pm.hopT = Math.min(1, pm.hopT + dt * 5.2);
