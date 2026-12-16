@@ -1,0 +1,18 @@
+services:
+  rich-rally:
+    container_name: rich-rally
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      DB_PATH: /app/data/rich-rally.db
+    ports:
+      - "${APP_PORT:-8998}:3001"
+    volumes:
+      - rich_rally_data:/app/data
+
+volumes:
+  rich_rally_data:
