@@ -33,8 +33,13 @@ export class Scene3D {
     this.camMode = 0;
     this.inMatch = false;
     this.userYaw = 0;
+    this.userZoom = 1;
     this.dragging = false;
+    this.dragDist = 0;
     this.lastX = 0;
+    this.activePointers = new Map();
+    this.pinchStartDist = 0;
+    this.pinchStartZoom = 1;
     this.balloons = [];
     this.boats = [];
     this.palmTops = [];
@@ -52,7 +57,7 @@ export class Scene3D {
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.2, 220);
+    this.camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.2, 300);
     this.outlineMat = new THREE.MeshBasicMaterial({ color: 0x141736, side: THREE.BackSide });
 
     this.ambLight = new THREE.AmbientLight(0xffd5b8, 0.92);
@@ -114,7 +119,7 @@ export class Scene3D {
     this.scene.fog = new THREE.Fog(w.fog, 32, 96);
 
     this.skyMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(85, 24, 16),
+      new THREE.SphereGeometry(135, 24, 16),
       new THREE.MeshBasicMaterial({ map: this.makeSkyTexture(w), side: THREE.BackSide, fog: false })
     );
     this.scene.add(this.skyMesh);
@@ -123,7 +128,7 @@ export class Scene3D {
     sunDisc.position.set(8, 8.5, -42);
     this.scene.add(sunDisc);
 
-    this.seaMesh = new THREE.Mesh(new THREE.PlaneGeometry(180, 180, 20, 20), this.toonMat(w.sea));
+    this.seaMesh = new THREE.Mesh(new THREE.PlaneGeometry(260, 260, 20, 20), this.toonMat(w.sea));
     this.seaMesh.rotation.x = -Math.PI / 2;
     this.seaMesh.position.y = -0.65;
     this.seaMesh.receiveShadow = true;
@@ -505,7 +510,21 @@ export class Scene3D {
   cycleCamera() {
     this.camMode = (this.camMode + 1) % 3;
     this.userYaw = 0;
+    this.userZoom = 1;
     return ['俯瞰全景', '英雄跟拍', '高空战术'][this.camMode];
+  }
+
+  getFitDistance(baseDist, elevRad, boardHalfSpan = 6.9) {
+    const aspect = Math.max(0.35, this.camera.aspect || 1);
+    const vTan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
+    const hTan = vTan * aspect;
+    // Account for front edge being closer to camera by boardHalfSpan * cos(elev)
+    const frontOffset = 6.25 * Math.cos(elevRad);
+    const neededH = boardHalfSpan / hTan + frontOffset;
+    // Also ensure vertical board footprint fits within middle clear band (~62% of viewport)
+    const vertHalfSpan = 6.35 * Math.sin(elevRad) + 1.45;
+    const neededV = vertHalfSpan / (vTan * 0.62) + frontOffset * 0.45;
+    return Math.max(baseDist, neededH, neededV);
   }
 
   setDiceSpin(active) {
@@ -514,19 +533,67 @@ export class Scene3D {
   }
 
   bindInput() {
-    this.container.addEventListener('pointerdown', e => { this.dragging = true; this.lastX = e.clientX; });
-    window.addEventListener('pointerup', () => { this.dragging = false; });
-    window.addEventListener('pointermove', e => {
-      if (!this.dragging || !this.inMatch) return;
-      this.userYaw += (e.clientX - this.lastX) * 0.005;
-      this.lastX = e.clientX;
+    const el = this.renderer.domElement;
+    el.addEventListener('pointerdown', e => {
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.activePointers.size === 1) {
+        this.dragging = true;
+        this.dragDist = 0;
+        this.lastX = e.clientX;
+      } else if (this.activePointers.size === 2) {
+        this.dragging = false;
+        const pts = [...this.activePointers.values()];
+        this.pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+        this.pinchStartZoom = this.userZoom;
+      }
     });
 
+    const releasePointer = e => {
+      this.activePointers.delete(e.pointerId);
+      if (this.activePointers.size === 1) {
+        const [pt] = this.activePointers.values();
+        this.dragging = true;
+        this.lastX = pt.x;
+      } else if (this.activePointers.size === 0) {
+        this.dragging = false;
+      }
+    };
+    window.addEventListener('pointerup', releasePointer);
+    window.addEventListener('pointercancel', releasePointer);
+
+    window.addEventListener('pointermove', e => {
+      if (!this.activePointers.has(e.pointerId)) return;
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (!this.inMatch) return;
+
+      if (this.activePointers.size === 2) {
+        const pts = [...this.activePointers.values()];
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        if (dist > 10 && this.pinchStartDist > 10) {
+          this.userZoom = THREE.MathUtils.clamp(this.pinchStartZoom * (this.pinchStartDist / dist), 0.58, 1.55);
+        }
+        return;
+      }
+      if (this.dragging) {
+        const dx = e.clientX - this.lastX;
+        this.dragDist += Math.abs(dx);
+        this.userYaw += dx * 0.0055;
+        this.lastX = e.clientX;
+      }
+    });
+
+    el.addEventListener('wheel', e => {
+      if (!this.inMatch) return;
+      e.preventDefault();
+      this.userZoom = THREE.MathUtils.clamp(this.userZoom * (1 + Math.sign(e.deltaY) * 0.08), 0.58, 1.55);
+    }, { passive: false });
+
     const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2();
-    this.renderer.domElement.addEventListener('click', e => {
+    el.addEventListener('click', e => {
+      if (this.dragDist > 10) return;
       const S = this.cb.getState();
       if (!S || S.phase !== 'target') return;
-      const rect = this.renderer.domElement.getBoundingClientRect();
+      const rect = el.getBoundingClientRect();
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, this.camera);
@@ -537,8 +604,8 @@ export class Scene3D {
 
   resize() {
     const r = this.container.getBoundingClientRect();
-    const w = Math.max(300, Math.round(r.width));
-    const h = Math.max(300, Math.round(r.height));
+    const w = Math.max(240, Math.round(r.width));
+    const h = Math.max(240, Math.round(r.height));
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
@@ -594,26 +661,51 @@ export class Scene3D {
       }
     }
 
+    const aspect = Math.max(0.35, this.camera.aspect || 1);
+    const portraitBlend = THREE.MathUtils.clamp((1.15 - aspect) / 0.65, 0, 1);
+
     if (!this.inMatch) {
-      const sway = Math.sin(t * 0.35) * 1.4;
-      this.camTargetPos.set(sway + 1.8, 5.2, 17.2);
-      this.camTargetLook.set(-1.2, 2.2, -3.5);
+      const sway = Math.sin(t * 0.35) * (1.4 - portraitBlend * 0.5);
+      const distBoost = 1 + portraitBlend * 0.55;
+      this.camTargetPos.set(sway + 1.8 * (1 - portraitBlend * 0.7), 5.2 + portraitBlend * 4.2, 17.2 * distBoost);
+      this.camTargetLook.set(-1.2 * (1 - portraitBlend * 0.8), 2.2 - portraitBlend * 0.8, -3.5 + portraitBlend * 2.5);
       if (this.playerModels[0]) {
-        this.playerModels[0].targetPos.set(3.2, 0.35, 7.6);
+        this.playerModels[0].targetPos.set(3.2 * (1 - portraitBlend * 0.35), 0.35, 7.6);
         this.playerModels[0].group.rotation.y = Math.PI + 0.35;
         this.playerModels[0].group.scale.setScalar(2.4);
       }
+      if (this.scene.fog) { this.scene.fog.near = 36; this.scene.fog.far = 110; }
     } else if (this.camMode === 0) {
-      const r = 21.8;
-      this.camTargetPos.set(Math.sin(this.userYaw) * r, 11.2, Math.cos(this.userYaw) * r);
-      this.camTargetLook.set(0, 1.4, 0.5);
+      const elev = THREE.MathUtils.lerp(0.475, 0.86, portraitBlend); // ~27° desktop -> ~49° portrait
+      // Expand bounding span slightly when rotated near 45° corners
+      const rotSpan = 6.85 + Math.abs(Math.sin(this.userYaw * 2)) * 1.35;
+      const dist = this.getFitDistance(24.5, elev, rotSpan) * this.userZoom;
+      const r = dist * Math.cos(elev);
+      const y = dist * Math.sin(elev);
+      this.camTargetPos.set(Math.sin(this.userYaw) * r, y, Math.cos(this.userYaw) * r);
+      this.camTargetLook.set(0, 1.4 * (1 - portraitBlend * 0.85), 0.45 + portraitBlend * 0.4);
+      if (this.scene.fog) {
+        this.scene.fog.near = Math.max(34, dist + 14);
+        this.scene.fog.far = this.scene.fog.near + 76;
+      }
     } else if (this.camMode === 1 && S && this.playerModels[S.turn]) {
       const pos = this.playerModels[S.turn].group.position;
-      this.camTargetPos.set(pos.x * 0.85, 6.8, pos.z + 8.8);
+      const followScale = (1 + portraitBlend * 0.55) * this.userZoom;
+      this.camTargetPos.set(pos.x * 0.85, 6.8 * followScale, pos.z + 8.8 * followScale);
       this.camTargetLook.set(pos.x, 0.8, pos.z);
+      if (this.scene.fog) { this.scene.fog.near = 32; this.scene.fog.far = 100; }
     } else {
-      this.camTargetPos.set(Math.sin(this.userYaw) * 8.5, 22.5, Math.cos(this.userYaw) * 8.5);
-      this.camTargetLook.set(0, 0, 0.4);
+      const elev = THREE.MathUtils.lerp(1.21, 1.28, portraitBlend); // ~69°..73° tactical top-down
+      const rotSpan = 7.0 + Math.abs(Math.sin(this.userYaw * 2)) * 1.4;
+      const dist = this.getFitDistance(24.0, elev, rotSpan) * this.userZoom;
+      const r = dist * Math.cos(elev);
+      const y = dist * Math.sin(elev);
+      this.camTargetPos.set(Math.sin(this.userYaw) * r, y, Math.cos(this.userYaw) * r);
+      this.camTargetLook.set(0, 0, 0.35 + portraitBlend * 0.35);
+      if (this.scene.fog) {
+        this.scene.fog.near = Math.max(36, dist + 14);
+        this.scene.fog.far = this.scene.fog.near + 76;
+      }
     }
 
     this.camera.position.lerp(this.camTargetPos, Math.min(1, dt * 6));
