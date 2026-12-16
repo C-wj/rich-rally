@@ -47,7 +47,17 @@ export class Scene3D {
     this.playerModels = [];
     this.ferrisWheel = null;
     this.dice3D = null;
-    this.animDice = { active: false, t: 0 };
+    this.diceShadow = null;
+    this.diceFaceQuats = {};
+    this.animDice = {
+      active: false,
+      landing: false,
+      t: 0,
+      landT: 0,
+      targetVal: 1,
+      startY: 0.87,
+      startQuat: new THREE.Quaternion()
+    };
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -265,25 +275,85 @@ export class Scene3D {
     });
 
     this.dice3D = this.makeDice3D();
-    this.dice3D.scale.setScalar(0.8);
-    this.dice3D.position.set(0, 0.64, 2.25);
+    this.dice3D.position.set(0, 0.87, 2.35);
     this.scene.add(this.dice3D);
+
+    this.diceShadow = new THREE.Mesh(
+      new THREE.CircleGeometry(0.76, 20),
+      new THREE.MeshBasicMaterial({ color: 0x0b0e24, transparent: true, opacity: 0.32, depthWrite: false })
+    );
+    this.diceShadow.rotation.x = -Math.PI / 2;
+    this.diceShadow.position.set(0, 0.29, 2.35);
+    this.scene.add(this.diceShadow);
   }
 
   makeDice3D() {
-    const pips = { 1: [[64,64]], 2: [[34,34],[94,94]], 3: [[34,34],[64,64],[94,94]], 4: [[34,34],[94,34],[34,94],[94,94]], 5: [[34,34],[94,34],[64,64],[34,94],[94,94]], 6: [[34,30],[94,30],[34,64],[94,64],[34,98],[94,98]] };
+    // BoxGeometry face order: [+X, -X, +Y, -Y, +Z, -Z] -> [2, 5, 1, 6, 3, 4] (opposite faces sum to 7)
+    const pips = {
+      1: [[128, 128]],
+      2: [[68, 68], [188, 188]],
+      3: [[64, 64], [128, 128], [192, 192]],
+      4: [[68, 68], [188, 68], [68, 188], [188, 188]],
+      5: [[64, 64], [192, 64], [128, 128], [64, 192], [192, 192]],
+      6: [[68, 58], [188, 58], [68, 128], [188, 128], [68, 198], [188, 198]]
+    };
     const mats = [2, 5, 1, 6, 3, 4].map(n => {
-      const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+      const c = document.createElement('canvas'); c.width = 256; c.height = 256;
       const ctx = c.getContext('2d');
-      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 128, 128);
-      ctx.strokeStyle = '#141736'; ctx.lineWidth = 10; ctx.strokeRect(5, 5, 118, 118);
-      ctx.fillStyle = (n === 1 || n === 4) ? '#ff3b5c' : '#141736';
-      pips[n].forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x, y, n === 1 ? 18 : 12, 0, Math.PI * 2); ctx.fill(); });
-      const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
-      return new THREE.MeshToonMaterial({ map: tex });
+      ctx.fillStyle = '#141736';
+      ctx.fillRect(0, 0, 256, 256);
+      ctx.fillStyle = '#fffdf8';
+      ctx.beginPath();
+      ctx.roundRect(12, 12, 232, 232, 34);
+      ctx.fill();
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.roundRect(22, 22, 212, 212, 26);
+      ctx.stroke();
+      const isRed = n === 1 || n === 4;
+      const r = n === 1 ? 34 : 23;
+      pips[n].forEach(([x, y]) => {
+        ctx.fillStyle = isRed ? '#ef233c' : '#141736';
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+        // Specular highlight dot inside each pip
+        ctx.fillStyle = 'rgba(255,255,255,0.35)';
+        ctx.beginPath();
+        ctx.arc(x - r * 0.28, y - r * 0.28, r * 0.26, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 4;
+      return new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 0.42,
+        metalness: 0.04,
+        emissive: 0xffffff,
+        emissiveMap: tex,
+        emissiveIntensity: 0.28
+      });
     });
-    const m = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.88, 0.88), mats);
+
+    // Exact Euler -> Quaternion orientations placing each face cleanly on +Y (top)
+    const faceEulers = {
+      1: new THREE.Euler(0, 0, 0, 'XYZ'),
+      2: new THREE.Euler(0, 0, Math.PI / 2, 'XYZ'),
+      3: new THREE.Euler(-Math.PI / 2, 0, 0, 'XYZ'),
+      4: new THREE.Euler(Math.PI / 2, 0, 0, 'XYZ'),
+      5: new THREE.Euler(0, 0, -Math.PI / 2, 'XYZ'),
+      6: new THREE.Euler(Math.PI, 0, 0, 'XYZ')
+    };
+    Object.entries(faceEulers).forEach(([k, e]) => {
+      this.diceFaceQuats[Number(k)] = new THREE.Quaternion().setFromEuler(e);
+    });
+
+    const m = new THREE.Mesh(new THREE.BoxGeometry(1.18, 1.18, 1.18), mats);
     m.castShadow = true;
+    m.receiveShadow = true;
+    m.quaternion.copy(this.diceFaceQuats[1]);
     return m;
   }
 
@@ -527,9 +597,23 @@ export class Scene3D {
     return Math.max(baseDist, neededH, neededV);
   }
 
-  setDiceSpin(active) {
-    this.animDice.active = active;
-    if (active) this.animDice.t = 0;
+  setDiceSpin(active, targetVal = null) {
+    if (targetVal !== null && targetVal !== undefined) {
+      this.animDice.targetVal = Math.max(1, Math.min(6, Math.round(targetVal)));
+    }
+    if (active) {
+      this.animDice.active = true;
+      this.animDice.landing = false;
+      this.animDice.t = 0;
+    } else if (this.animDice.active) {
+      this.animDice.active = false;
+      this.animDice.landing = true;
+      this.animDice.landT = 0;
+      if (this.dice3D) {
+        this.animDice.startY = this.dice3D.position.y;
+        this.animDice.startQuat.copy(this.dice3D.quaternion);
+      }
+    }
   }
 
   bindInput() {
@@ -650,14 +734,49 @@ export class Scene3D {
     }
 
     if (this.dice3D) {
+      const restY = 0.87; // 0.28 court emblem top + 1.18/2 half-cube
       if (this.animDice.active) {
         this.animDice.t += dt;
-        this.dice3D.rotation.x += dt * 11;
-        this.dice3D.rotation.y += dt * 14;
-        this.dice3D.position.y = 0.64 + Math.abs(Math.sin(this.animDice.t * 9)) * 1.6;
+        const spinQ = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(dt * 12.5, dt * 15.0, dt * 8.5, 'XYZ')
+        );
+        this.dice3D.quaternion.premultiply(spinQ).normalize();
+        const hop = 0.72 + Math.abs(Math.sin(this.animDice.t * 9.5)) * 2.05;
+        this.dice3D.position.y = restY + hop;
+        this.dice3D.scale.setScalar(1.22);
+      } else if (this.animDice.landing) {
+        this.animDice.landT = Math.min(1, this.animDice.landT + dt / 0.28);
+        const p = this.animDice.landT;
+        const easeOut = 1 - Math.pow(1 - p, 3);
+        const targetQ = this.diceFaceQuats[this.animDice.targetVal] || this.diceFaceQuats[1];
+        this.dice3D.quaternion.slerpQuaternions(this.animDice.startQuat, targetQ, easeOut);
+        const bounce = p < 0.72
+          ? THREE.MathUtils.lerp(this.animDice.startY, restY, p / 0.72)
+          : restY + Math.sin(((p - 0.72) / 0.28) * Math.PI) * 0.24;
+        this.dice3D.position.y = Math.max(restY, bounce);
+        this.dice3D.scale.setScalar(THREE.MathUtils.lerp(1.22, 1.0, easeOut));
+        if (p >= 1) {
+          this.animDice.landing = false;
+          this.dice3D.quaternion.copy(targetQ);
+          this.dice3D.position.y = restY;
+          this.dice3D.scale.setScalar(1.0);
+        }
+      } else if (!this.inMatch) {
+        this.dice3D.position.y = restY + 0.36 + Math.sin(t * 2.4) * 0.12;
+        this.dice3D.rotation.y += dt * 0.6;
+        this.dice3D.rotation.x = Math.sin(t * 1.1) * 0.22;
+        this.dice3D.scale.setScalar(1.0);
       } else {
-        this.dice3D.position.y += (0.64 - this.dice3D.position.y) * Math.min(1, dt * 10);
-        this.dice3D.rotation.y += dt * 0.35;
+        const targetQ = this.diceFaceQuats[this.animDice.targetVal] || this.diceFaceQuats[1];
+        this.dice3D.quaternion.copy(targetQ);
+        this.dice3D.position.y = restY;
+        this.dice3D.scale.setScalar(1.0);
+      }
+      if (this.diceShadow) {
+        const lift = Math.max(0, this.dice3D.position.y - restY);
+        const s = Math.max(0.55, 1.0 - lift * 0.14);
+        this.diceShadow.scale.setScalar(s);
+        this.diceShadow.material.opacity = Math.max(0.12, 0.34 - lift * 0.08);
       }
     }
 

@@ -554,15 +554,76 @@ function triggerSharkRelic(p) {
   p.cash += 900; toast(`🦈 资本巨鳄牙：${nm(p)} 获赏金 ¥900！`);
 }
 
+let diceOverlayTimer = null;
+const DIE_PIPS_SVG = {
+  1: [[50, 50]],
+  2: [[28, 28], [72, 72]],
+  3: [[26, 26], [50, 50], [74, 74]],
+  4: [[28, 28], [72, 28], [28, 72], [72, 72]],
+  5: [[26, 26], [74, 26], [50, 50], [26, 74], [74, 74]],
+  6: [[28, 24], [72, 24], [28, 50], [72, 50], [28, 76], [72, 76]]
+};
+function renderDieSvg(val) {
+  const n = Math.max(1, Math.min(6, Math.round(val)));
+  const isRed = n === 1 || n === 4;
+  const r = n === 1 ? 12.5 : 8.8;
+  const pips = DIE_PIPS_SVG[n].map(([x, y]) =>
+    `<circle cx="${x}" cy="${y}" r="${r}" fill="${isRed ? '#ef233c' : '#141736'}"/><circle cx="${x - r * 0.28}" cy="${y - r * 0.28}" r="${r * 0.26}" fill="rgba(255,255,255,0.4)"/>`
+  ).join('');
+  return `<svg class="die-svg" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+    <rect x="4" y="4" width="92" height="92" rx="20" fill="#fffdf8" stroke="#141736" stroke-width="7"/>
+    <rect x="11" y="11" width="78" height="78" rx="14" fill="none" stroke="#e2e8f0" stroke-width="2.5"/>
+    ${pips}
+  </svg>`;
+}
+function showDiceOverlay(faces, labelHtml, state = 'landed') {
+  const el = $('#diceOverlay');
+  if (!el) return;
+  if (diceOverlayTimer) { clearTimeout(diceOverlayTimer); diceOverlayTimer = null; }
+  el.innerHTML = `<div class="dice-row">${faces.map(renderDieSvg).join('')}</div>${labelHtml ? `<div class="dice-badge">${labelHtml}</div>` : ''}`;
+  el.className = `dice-overlay show ${state}`;
+}
+function hideDiceOverlay(delay = 0) {
+  const el = $('#diceOverlay');
+  if (!el) return;
+  if (diceOverlayTimer) { clearTimeout(diceOverlayTimer); diceOverlayTimer = null; }
+  if (delay <= 0) { el.className = 'dice-overlay'; return; }
+  diceOverlayTimer = setTimeout(() => { el.className = 'dice-overlay'; diceOverlayTimer = null; }, delay);
+}
+
 async function rollAndMove(p, forcedSteps = null, showDice = true) {
   S.phase = 'busy'; renderHUD();
-  let v = forcedSteps !== null ? forcedSteps : (1 + rand(6));
-  if (forcedSteps === null && hasRelic(p, 'gear')) { v += 1; toast(`⚙️ 幸运齿轮：步数 +1 → <b>${v}</b> 格！`); }
-  if (showDice) {
-    sfx.dice(); scene3d.setDiceSpin(true);
-    await wait(620);
-    scene3d.setDiceSpin(false);
+  const baseRoll = forcedSteps !== null ? forcedSteps : (1 + rand(6));
+  const gearBonus = (forcedSteps === null && hasRelic(p, 'gear')) ? 1 : 0;
+  const v = baseRoll + gearBonus;
+  const faces = baseRoll > 6
+    ? [Math.min(6, Math.ceil(baseRoll / 2)), Math.max(1, Math.min(6, baseRoll - Math.min(6, Math.ceil(baseRoll / 2))))]
+    : [Math.max(1, Math.min(6, baseRoll))];
+
+  if (showDice && v > 0) {
+    sfx.dice();
+    scene3d.setDiceSpin(true, faces[0]);
+    const g = GEN;
+    const spinTick = setInterval(() => {
+      if (g !== GEN) { clearInterval(spinTick); hideDiceOverlay(); return; }
+      const randFaces = faces.map(() => 1 + rand(6));
+      showDiceOverlay(randFaces, `${nm(p)} 掷骰中…`, 'rolling');
+    }, 85);
+    showDiceOverlay(faces.map(() => 1 + rand(6)), `${nm(p)} 掷骰中…`, 'rolling');
+    try {
+      await wait(620);
+    } finally {
+      clearInterval(spinTick);
+    }
+    scene3d.setDiceSpin(false, faces[0]);
+    const badgeText = gearBonus
+      ? `${nm(p)} 掷出 <b>${baseRoll}</b> + 1⚙️ = <b>${v}</b> 步`
+      : (faces.length > 1 ? `${nm(p)} 双骰 <b>${faces[0]}+${faces[1]} = ${v}</b> 步` : `${nm(p)} 掷出 <b>${v}</b> 点`);
+    showDiceOverlay(faces, badgeText, 'landed');
+    await wait(340);
+    hideDiceOverlay(680);
   }
+  if (gearBonus) toast(`⚙️ 幸运齿轮：步数 +1 → <b>${v}</b> 格！`);
   if (forcedSteps === null) toast(`${nm(p)} 掷出 <b>${v}</b> 点`);
   if (v > 0) await move(p, v);
   await land(p);
@@ -973,6 +1034,8 @@ function applyWorldUI() {
 
 function backToTitle() {
   GEN++;
+  hideDiceOverlay(0);
+  scene3d.setDiceSpin(false, 1);
   scene3d.setInMatch(false);
   $('#mask').classList.remove('show');
   $('#hudShell').classList.remove('visible');

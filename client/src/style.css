@@ -390,6 +390,67 @@ html, body {
 .toast.out { opacity: 0; }
 @keyframes tin { from { transform: translateY(-8px); opacity: 0; } }
 
+/* ---------- ARCADE DICE ROLL OVERLAY ---------- */
+.dice-overlay {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  transform: translate(-50%, -50%) scale(.72);
+  z-index: 16;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  opacity: 0;
+  transition: opacity .18s ease, transform .2s cubic-bezier(.34, 1.56, .64, 1);
+}
+.dice-overlay.show {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+.dice-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.die-svg {
+  width: 72px;
+  height: 72px;
+  filter: drop-shadow(0 8px 16px rgba(10, 12, 32, .55));
+}
+.dice-overlay.rolling .die-svg {
+  animation: dieTumble .24s ease-in-out infinite alternate;
+}
+.dice-overlay.landed .die-svg {
+  animation: dieLand .28s cubic-bezier(.34, 1.6, .64, 1);
+}
+@keyframes dieTumble {
+  0% { transform: translateY(-4px) rotate(-14deg) scale(1.04); }
+  100% { transform: translateY(4px) rotate(14deg) scale(0.96); }
+}
+@keyframes dieLand {
+  0% { transform: scale(1.28) rotate(-6deg); }
+  60% { transform: scale(0.94) rotate(2deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+.dice-badge {
+  background: rgba(20, 24, 54, .92);
+  border: 2.5px solid #ffd426;
+  color: #fff;
+  border-radius: 999px;
+  padding: 4px 14px;
+  font-size: 13px;
+  font-weight: 900;
+  box-shadow: 0 4px 0 #0b0d20, 0 8px 18px rgba(0, 0, 0, .4);
+  white-space: nowrap;
+}
+.dice-badge b { color: #ffd426; font-size: 15px; }
+@media (max-width: 720px) {
+  .die-svg { width: 62px; height: 62px; }
+  .dice-badge { font-size: 12px; padding: 3px 12px; }
+}
+
 .tip {
   position: absolute;
   left: 50%;
