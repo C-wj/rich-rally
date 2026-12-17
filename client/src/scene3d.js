@@ -344,8 +344,8 @@ export class Scene3D {
     this.sunLight = new THREE.DirectionalLight(0xffe9c8, 1.52);
     this.sunLight.position.set(15, 28, 14);
     this.sunLight.castShadow = true;
-    const shadowRes = this.powerSave ? 512 : 2048;
-    this.sunLight.shadow.mapSize.set(shadowRes, shadowRes);
+    // Always use crisp 2048 shadow map; powerSave saves GPU via on-demand shadow updates (autoUpdate=false) rather than blurry 512px blobs
+    this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 2;
     this.sunLight.shadow.camera.far = 76;
     this.sunLight.shadow.camera.left = -16;
@@ -402,7 +402,11 @@ export class Scene3D {
 
   initPostProcessing() {
     try {
-      this.composer = new EffectComposer(this.renderer);
+      const rt = new THREE.WebGLRenderTarget(1280, 800, {
+        type: THREE.HalfFloatType,
+        samples: this.renderer.capabilities.isWebGL2 ? 4 : 0
+      });
+      this.composer = new EffectComposer(this.renderer, rt);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1280, 800), 0.16, 0.55, 0.92);
       this.composer.addPass(this.bloomPass);
@@ -414,10 +418,9 @@ export class Scene3D {
   }
 
   applyPowerProfile() {
-    // Keep Retina sharpness on mobile (2.25x in power-save, up to 3x in high-quality);
-    // powerSave saves battery via FPS throttling, bloom bypass & on-demand shadows rather than blurring the canvas!
-    const maxDpr = this.powerSave ? 2.25 : 3;
-    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+    // Always preserve full native Retina resolution regardless of powerSave;
+    // powerSave saves battery strictly via non-blurry levers (idle FPS throttle, bloom bypass, on-demand shadows, no live CSS blur).
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
     this.renderer.setPixelRatio(dpr);
     if (this.composer?.setPixelRatio) this.composer.setPixelRatio(dpr);
     this.renderer.shadowMap.autoUpdate = !this.powerSave;
@@ -2017,8 +2020,7 @@ export class Scene3D {
     const r = this.container.getBoundingClientRect();
     const w = Math.max(240, Math.round(r.width));
     const h = Math.max(240, Math.round(r.height));
-    const maxDpr = this.powerSave ? 2.25 : 3;
-    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(dpr);
