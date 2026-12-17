@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>RICH RALLY · 3D 精雕工坊（人物 · 建筑 · 卡牌遗物）</title>
+<style>
+  :root {
+    --font-toy: "Fredoka", "Nunito", "PingFang SC", "Hiragino Maru Gothic ProN", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+    --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --ink: #42291e;
+    --ink-soft: #7b5d4e;
+    --surface: rgba(255, 250, 242, 0.92);
+    --surface-solid: #fffaf2;
+    --surface-sub: #fff1dc;
+    --border: #e6cca8;
+    --lip: rgba(138, 92, 56, 0.24);
+    --shadow: rgba(66, 41, 30, 0.14);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    font-family: var(--font-toy); color: var(--ink);
+    background: #fff8ee;
+    user-select: none; -webkit-user-select: none;
+  }
+  #stage { position: fixed; inset: 0; width: 100%; height: 100%; }
+  #stage canvas { display: block; width: 100%; height: 100%; cursor: grab; }
+  #stage canvas:active { cursor: grabbing; }
+
+  .top-bar {
+    position: fixed; top: 18px; left: 20px; right: 20px; z-index: 10;
+    display: flex; align-items: center; justify-content: space-between;
+    pointer-events: none;
+  }
+  .top-bar > * { pointer-events: auto; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: var(--surface); border: 2px solid var(--border);
+    border-radius: 999px; padding: 6px 12px;
+    font-size: 13px; font-weight: 900; color: var(--ink);
+    box-shadow: inset 0 2px 0 rgba(255,255,255,0.9), 0 4px 0 var(--lip), 0 12px 24px var(--shadow);
+    backdrop-filter: blur(10px);
+    text-decoration: none;
+  }
+  .pill-btn { cursor: pointer; transition: transform .18s var(--spring); }
+  .pill-btn:hover { transform: translateY(-2px) scale(1.03); }
+  .pill-btn:active { transform: translateY(2px) scale(0.96); }
+
+  .pillar-seg {
+    border: none; background: transparent; color: var(--ink-soft);
+    font-family: inherit; font-size: 12.5px; font-weight: 900;
+    padding: 5px 12px; border-radius: 999px; cursor: pointer;
+    transition: background .15s, color .15s, transform .16s var(--spring);
+  }
+  .pillar-seg.active {
+    background: linear-gradient(180deg, #ffe773, #ffb703);
+    color: #42291e;
+    box-shadow: inset 0 1.5px 0 rgba(255,255,255,0.8), 0 2px 0 rgba(164,96,18,0.28);
+  }
+
+  .hero-card {
+    position: fixed; left: 20px; top: 76px; z-index: 10;
+    width: 268px;
+    background: var(--surface); border: 2px solid var(--border);
+    border-radius: 26px; padding: 16px;
+    box-shadow: inset 0 2px 0 rgba(255,255,255,0.9), 0 6px 0 var(--lip), 0 18px 34px var(--shadow);
+    backdrop-filter: blur(12px);
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .hc-name { font-size: 22px; font-weight: 900; line-height: 1.15; }
+  .hc-title { font-size: 12px; font-weight: 800; color: #d97706; margin-top: 2px; }
+  .hc-tag { font-size: 11.5px; font-weight: 700; color: var(--ink-soft); line-height: 1.45; }
+  .sec-lbl { font-size: 11px; font-weight: 900; color: var(--ink-soft); letter-spacing: 0.4px; margin-bottom: 6px; }
+  .hidden { display: none !important; }
+
+  .btn-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .chip-btn {
+    border: 2px solid var(--border); background: var(--surface-solid);
+    color: var(--ink); font-family: inherit; font-size: 11.5px; font-weight: 900;
+    padding: 7px 6px; border-radius: 14px; cursor: pointer;
+    box-shadow: inset 0 1.5px 0 rgba(255,255,255,0.9), 0 3px 0 var(--lip);
+    transition: transform .16s var(--spring), background .15s, border-color .15s;
+  }
+  .chip-btn:hover { transform: translateY(-1.5px); border-color: #f4b731; }
+  .chip-btn:active { transform: translateY(2px) scale(0.95); }
+  .chip-btn.active {
+    background: linear-gradient(180deg, #ffe773, #ffb703);
+    border-color: rgba(164, 96, 18, 0.45);
+    color: #42291e;
+  }
+
+  .swatch-row { display: flex; gap: 8px; }
+  .swatch-dot {
+    width: 32px; height: 32px; border-radius: 50%; border: 3px solid #fff;
+    cursor: pointer; box-shadow: 0 3px 8px var(--shadow);
+    transition: transform .18s var(--spring);
+  }
+  .swatch-dot:hover { transform: scale(1.12); }
+  .swatch-dot.active { outline: 2.5px solid #42291e; transform: scale(1.1); }
+
+  .bottom-dock {
+    position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+    z-index: 10; display: flex; align-items: center; gap: 6px;
+    max-width: calc(100vw - 40px); overflow-x: auto; scrollbar-width: none;
+    background: var(--surface); border: 2px solid var(--border);
+    border-radius: 999px; padding: 7px 9px;
+    box-shadow: inset 0 2px 0 rgba(255,255,255,0.9), 0 6px 0 var(--lip), 0 18px 34px var(--shadow);
+    backdrop-filter: blur(12px);
+  }
+  .bottom-dock::-webkit-scrollbar { display: none; }
+  .char-tab {
+    border: 2px solid transparent; background: transparent;
+    color: var(--ink); font-family: inherit; font-size: 12.5px; font-weight: 900;
+    padding: 7px 14px; border-radius: 999px; cursor: pointer; white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 5px;
+    transition: transform .18s var(--spring), background .15s;
+  }
+  .char-tab:hover { background: var(--surface-sub); transform: translateY(-2px); }
+  .char-tab.active {
+    background: linear-gradient(180deg, #ffe773, #ffb703);
+    border-color: rgba(164, 96, 18, 0.35);
+    box-shadow: inset 0 1.5px 0 rgba(255,255,255,0.8), 0 3px 0 rgba(164,96,18,0.3);
+  }
+  .hint {
+    position: fixed; right: 20px; bottom: 82px; z-index: 10;
+    font-size: 11.5px; font-weight: 800; color: var(--ink-soft);
+    background: var(--surface); border: 1.5px solid var(--border);
+    border-radius: 999px; padding: 4px 11px;
+  }
+
+  /* Pillar 3 Collectible Cards & Relics Gallery Overlay */
+  .gallery-stage {
+    position: fixed; inset: 74px 22px 84px 306px; z-index: 9;
+    overflow-y: auto; padding: 8px 10px 24px;
+    scrollbar-width: thin;
+  }
+  .gallery-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
+    gap: 16px;
+    align-items: stretch;
+  }
+  .g-card {
+    position: relative;
+    border: 2.5px solid var(--pb, #d6b68c);
+    border-radius: 22px;
+    background: linear-gradient(180deg, #fffdf8 0%, #fff4e3 100%);
+    padding: 12px 10px 10px;
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+    text-align: center;
+    transform: perspective(560px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+    box-shadow: inset 0 2px 0 rgba(255,255,255,0.92), 0 5px 0 var(--lip), 0 12px 24px var(--shadow);
+    transition: transform .18s var(--spring), box-shadow .18s ease;
+    cursor: pointer;
+  }
+  .g-card.upgraded {
+    border-color: #10b981;
+    background: linear-gradient(180deg, #f3fff9 0%, #d1fae5 100%);
+    box-shadow: inset 0 2px 0 rgba(255,255,255,0.95), 0 5px 0 rgba(5,150,105,0.34), 0 0 22px rgba(52,211,153,0.4);
+  }
+  .g-card:hover {
+    transform: perspective(560px) translateY(-8px) scale(1.04) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+    z-index: 5;
+  }
+  .g-cost {
+    position: absolute; top: -8px; left: -6px;
+    min-width: 28px; height: 28px; padding: 0 7px; border-radius: 999px;
+    background: linear-gradient(180deg, #7be8ff, #0ea5e9); color: #0b293b;
+    border: 2.5px solid #fff; font-size: 11.5px; font-weight: 900;
+    display: grid; place-items: center; z-index: 6;
+    box-shadow: 0 3px 6px var(--shadow);
+  }
+  .g-card.upgraded .g-cost { background: linear-gradient(180deg, #6ee7b7, #10b981); color: #064e3b; }
+  .g-kind {
+    position: absolute; top: -8px; right: 8px;
+    color: #fff; border: 2px solid #fff; border-radius: 999px;
+    padding: 1.5px 8px; font-size: 9.5px; font-weight: 900; z-index: 6;
+  }
+  .g-art { width: 100%; height: 86px; margin-top: 2px; }
+  .g-art svg { width: 100%; height: 100%; display: block; }
+  .g-medal { width: 78px; height: 78px; margin: 2px 0; }
+  .g-medal svg { width: 100%; height: 100%; display: block; filter: drop-shadow(0 5px 10px rgba(180,83,9,0.28)); }
+  .g-name { font-size: 14px; font-weight: 900; color: var(--ink); }
+  .g-card.upgraded .g-name { color: #047857; }
+  .g-desc { font-size: 11px; font-weight: 700; color: var(--ink-soft); line-height: 1.35; flex: 1; }
+  .g-foot { display: flex; align-items: center; justify-content: space-between; width: 100%; margin-top: 2px; font-size: 10px; font-weight: 900; }
+  .g-pill { background: #ffe588; color: #42291e; padding: 2px 8px; border-radius: 999px; }
+  .holo-foil {
+    position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 3;
+    background: linear-gradient(118deg, transparent 18%, rgba(110,231,183,0.36) 35%, rgba(125,211,252,0.42) 47%, rgba(253,224,71,0.44) 56%, rgba(244,114,182,0.32) 67%, transparent 84%);
+    background-size: 240% 240%; mix-blend-mode: overlay;
+    animation: holoShimmer 3.4s ease-in-out infinite;
+  }
+  @keyframes holoShimmer {
+    0% { background-position: 0% 20%; opacity: 0.72; }
+    50% { background-position: 100% 80%; opacity: 1; }
+    100% { background-position: 0% 20%; opacity: 0.72; }
+  }
+  .tilt-glare {
+    position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 4; opacity: 0;
+    background: radial-gradient(circle at var(--gx, 50%) var(--gy, 35%), rgba(255,255,255,0.56) 0%, rgba(255,255,255,0) 64%);
+    transition: opacity .16s ease;
+  }
+  [data-tilt="1"]:hover .tilt-glare { opacity: 1; }
+</style>
+</head>
+<body>
+  <div id="stage"></div>
+  <section id="galleryStage" class="gallery-stage hidden">
+    <div id="galleryGrid" class="gallery-grid"></div>
+  </section>
+
+  <div class="top-bar">
+    <div class="pill" id="pillarTabs">
+      <span style="padding:0 6px">🎨 精雕工坊</span>
+      <button class="pillar-seg active" data-pillar="characters">🎭 Pillar 1 · 人物</button>
+      <button class="pillar-seg" data-pillar="buildings">🏛️ Pillar 2 · 建筑与地标</button>
+      <button class="pillar-seg" data-pillar="cards">🃏 Pillar 3 · 卡牌与遗物</button>
+      <button class="pillar-seg" data-pillar="worlds">🌍 Pillar 5 · 三世界场景</button>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <a class="pill pill-btn" href="./">🎲 返回棋盘游戏</a>
+    </div>
+  </div>
+
+  <aside class="hero-card">
+    <div>
+      <div class="hc-name" id="hcName">小福</div>
+      <div class="hc-title" id="hcTitle">元气潮玩小子</div>
+      <div class="hc-tag" id="hcTag">天青卫衣 · 金星棒球帽 · 元气双肩包</div>
+    </div>
+
+    <!-- Pillar 1 Controls -->
+    <div id="charOnlyControls" style="display:flex;flex-direction:column;gap:12px;">
+      <div>
+        <div class="sec-lbl">表情测试（支持自动眨眼）</div>
+        <div class="btn-grid" id="exprBtns">
+          <button class="chip-btn active" data-expr="idle">😊 自然待机</button>
+          <button class="chip-btn" data-expr="happy">😆 开心大笑</button>
+          <button class="chip-btn" data-expr="shock">😱 惊慌扣钱</button>
+          <button class="chip-btn" data-expr="blink">😌 闭眼微笑</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="sec-lbl">动作演出</div>
+        <div class="btn-grid" id="actBtns">
+          <button class="chip-btn active" data-act="idle">🌬️ 待机呼吸</button>
+          <button class="chip-btn" data-act="hop">🦘 元气跳跃</button>
+          <button class="chip-btn" data-act="win">🎉 胜利庆祝</button>
+          <button class="chip-btn" data-act="spin">🔄 360° 展示</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pillar 2 Controls -->
+    <div id="bldgOnlyControls" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+      <div>
+        <div class="sec-lbl">地产拥有者主题色（预览 Lv0~Lv3 变色）</div>
+        <div class="swatch-row" id="ownerSwatches">
+          <button class="swatch-dot active" data-col="#00c2f3" style="background:#00c2f3" title="小福蓝"></button>
+          <button class="swatch-dot" data-col="#ffb703" style="background:#ffb703" title="阿财金"></button>
+          <button class="swatch-dot" data-col="#9b6dff" style="background:#9b6dff" title="多多紫"></button>
+          <button class="swatch-dot" data-col="#2ec4b6" style="background:#2ec4b6" title="金宝绿"></button>
+          <button class="swatch-dot" data-col="#ff5d8f" style="background:#ff5d8f" title="草莓粉"></button>
+        </div>
+      </div>
+      <div>
+        <div class="sec-lbl">展台模式</div>
+        <div class="btn-grid" id="bldgSpinBtns">
+          <button class="chip-btn active" data-bspin="0">🧍 静止细看</button>
+          <button class="chip-btn" data-bspin="1">🔄 自动旋转</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pillar 3 Controls -->
+    <div id="cardOnlyControls" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+      <div>
+        <div class="sec-lbl">卡牌版本切换（体验全息镭射箔）</div>
+        <div class="btn-grid" id="cardUpBtns">
+          <button class="chip-btn active" data-cup="0">🃏 基础普通版</button>
+          <button class="chip-btn" data-cup="1">🌈「+」强化镭射</button>
+        </div>
+      </div>
+      <div>
+        <div class="sec-lbl">工艺亮点</div>
+        <div class="hc-tag">20 张卡牌与 14 件遗物均已去除系统 Emoji，改用统一暖可可描边手绘插画；鼠标悬停支持 3D 视差倾斜与高光扫过。</div>
+      </div>
+    </div>
+
+    <div id="lightSection">
+      <div class="sec-lbl">灯光氛围</div>
+      <div class="btn-grid" id="lightBtns">
+        <button class="chip-btn active" data-light="studio">☁️ 奶油柔光棚</button>
+        <button class="chip-btn" data-light="sunset">🌅 落日暖阳</button>
+        <button class="chip-btn" data-light="sakura">🌸 樱花柔粉</button>
+        <button class="chip-btn" data-light="neon">🌃 霓虹夜景</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Pillar 1 Dock -->
+  <nav class="bottom-dock" id="charTabs">
+    <button class="char-tab active" data-char="0">🧢 小福</button>
+    <button class="char-tab" data-char="1">🎩 阿财</button>
+    <button class="char-tab" data-char="2">🎀 多多</button>
+    <button class="char-tab" data-char="3">🐱 金宝</button>
+    <button class="char-tab" data-char="all">✨ 全家福 (4人)</button>
+  </nav>
+
+  <!-- Pillar 2 Dock -->
+  <nav class="bottom-dock hidden" id="bldgTabs">
+    <button class="char-tab active" data-bldg="evo">✨ 4级进化全家福</button>
+    <button class="char-tab" data-bldg="landmarks">🏛️ 8大地标全景</button>
+    <button class="char-tab" data-bldg="bldg_0">🚩 Lv0</button>
+    <button class="char-tab" data-bldg="bldg_1">🏡 Lv1</button>
+    <button class="char-tab" data-bldg="bldg_2">🏘️ Lv2</button>
+    <button class="char-tab" data-bldg="bldg_3">🏙️ Lv3</button>
+    <button class="char-tab" data-bldg="lm_start">🏁 起点</button>
+    <button class="char-tab" data-bldg="lm_shop">🏪 商店</button>
+    <button class="char-tab" data-bldg="lm_bank">🏦 银行</button>
+    <button class="char-tab" data-bldg="lm_forge">⚒️ 锻造</button>
+    <button class="char-tab" data-bldg="lm_jail">🚔 监狱</button>
+    <button class="char-tab" data-bldg="lm_park">🎁 遗物</button>
+    <button class="char-tab" data-bldg="lm_chance">❓ 机会</button>
+    <button class="char-tab" data-bldg="lm_tax">⚖️ 税务</button>
+  </nav>
+
+  <!-- Pillar 3 Dock -->
+  <nav class="bottom-dock hidden" id="cardTabs">
+    <button class="char-tab active" data-cfilter="all">🃏 全部 20 张卡牌</button>
+    <button class="char-tab" data-cfilter="move">🚀 移动卡 (6)</button>
+    <button class="char-tab" data-cfilter="skill">✨ 策略卡 (8)</button>
+    <button class="char-tab" data-cfilter="attack">💥 破坏卡 (6)</button>
+    <button class="char-tab" data-cfilter="relics">🏆 14 件遗物徽章</button>
+  </nav>
+
+  <!-- Pillar 5 Dock -->
+  <nav class="bottom-dock hidden" id="worldTabs">
+    <button class="char-tab active" data-widx="0">🌅 落日海港 · 灯塔微缩景</button>
+    <button class="char-tab" data-widx="1">🌸 樱花游园 · 鸟居五重塔</button>
+    <button class="char-tab" data-widx="2">🌃 霓虹海湾 · 全息音律塔</button>
+  </nav>
+
+  <div class="hint" id="studioHint">拖拽 360° 旋转 · 滚轮缩放特写</div>
+
+  <script type="module" src="/src/studio.js"></script>
+</body>
+</html>

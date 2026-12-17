@@ -31,27 +31,41 @@
         <span class="ts-dot-badge">🎲</span>
         <span>超能大富翁 · RICH RALLY</span>
         <span class="server-dot" id="serverDot" title="后端服务连接状态">● 连接中</span>
+        <a href="./studio.html" class="hub-back-pill" title="打开 360° 角色精雕展示台">🎨 角色工坊</a>
       </div>
     </div>
 
     <div class="ts-main">
-      <!-- Tilted Comic Arcade Logo SVG -->
+      <!-- Plump Soft-Toy Badge Logo SVG (Plop-inspired tactile warmth) -->
       <svg class="ts-logo" viewBox="0 0 380 148" xmlns="http://www.w3.org/2000/svg">
         <defs>
+          <linearGradient id="tPill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#fffdf8"/><stop offset="100%" stop-color="#ffe9c7"/>
+          </linearGradient>
           <linearGradient id="tG1" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#ffffff"/><stop offset="65%" stop-color="#dbeafe"/><stop offset="100%" stop-color="#7dd3fc"/>
+            <stop offset="0%" stop-color="#ff8fb1"/><stop offset="55%" stop-color="#ff5d8f"/><stop offset="100%" stop-color="#e13d73"/>
           </linearGradient>
           <linearGradient id="tG2" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#fff066"/><stop offset="55%" stop-color="#ffd426"/><stop offset="100%" stop-color="#ff8c00"/>
+            <stop offset="0%" stop-color="#ffe566"/><stop offset="55%" stop-color="#ffb703"/><stop offset="100%" stop-color="#f48c06"/>
+          </linearGradient>
+          <linearGradient id="tDie" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#fffef9"/><stop offset="100%" stop-color="#ffecc8"/>
           </linearGradient>
         </defs>
-        <g transform="rotate(-6 190 74)">
-          <polygon points="18,46 66,26 48,10 112,24 190,6 268,24 334,12 316,38 368,46 322,76 356,112 292,108 220,136 150,118 72,134 52,102 10,98 44,68" fill="#ff3b5c" stroke="#141736" stroke-width="5" stroke-linejoin="round"/>
-          <text x="184" y="64" text-anchor="middle" font-size="56" font-weight="900" font-style="italic" fill="url(#tG1)" stroke="#141736" stroke-width="11" paint-order="stroke" letter-spacing="2">RICH</text>
-          <text x="176" y="122" text-anchor="middle" font-size="58" font-weight="900" font-style="italic" fill="url(#tG2)" stroke="#141736" stroke-width="12" paint-order="stroke" letter-spacing="2">RALLY</text>
-          <g transform="translate(308,88) rotate(14)">
-            <rect x="-20" y="-20" width="40" height="40" rx="9" fill="#d9ff2b" stroke="#141736" stroke-width="4"/>
-            <circle cx="-8" cy="-8" r="3.8" fill="#141736"/><circle cx="8" cy="8" r="3.8" fill="#141736"/><circle cx="0" cy="0" r="4.2" fill="#ef4444"/>
+        <g transform="rotate(-3.5 190 74)">
+          <!-- Soft puffy cloud-pill backdrop -->
+          <rect x="20" y="16" width="338" height="118" rx="44" fill="url(#tPill)" stroke="#5c3a2c" stroke-width="5.5"/>
+          <rect x="30" y="24" width="318" height="44" rx="22" fill="rgba(255,255,255,0.62)"/>
+          <!-- Sparkle dots -->
+          <circle cx="48" cy="40" r="6" fill="#ffd426"/>
+          <circle cx="64" cy="30" r="3.5" fill="#ff7597"/>
+          <text x="164" y="68" text-anchor="middle" font-size="48" font-weight="900" fill="url(#tG1)" stroke="#5c3a2c" stroke-width="10" stroke-linejoin="round" paint-order="stroke" letter-spacing="3">RICH</text>
+          <text x="164" y="118" text-anchor="middle" font-size="50" font-weight="900" fill="url(#tG2)" stroke="#5c3a2c" stroke-width="10.5" stroke-linejoin="round" paint-order="stroke" letter-spacing="2.5">RALLY</text>
+          <!-- Plump glossy toy die -->
+          <g transform="translate(310,78) rotate(12)">
+            <rect x="-24" y="-24" width="48" height="48" rx="14" fill="url(#tDie)" stroke="#5c3a2c" stroke-width="4.5"/>
+            <rect x="-17" y="-18" width="34" height="12" rx="6" fill="rgba(255,255,255,0.75)"/>
+            <circle cx="-9" cy="-9" r="4.2" fill="#5c3a2c"/><circle cx="9" cy="9" r="4.2" fill="#5c3a2c"/><circle cx="0" cy="0" r="5" fill="#f43f5e"/>
           </g>
         </g>
       </svg>
@@ -139,6 +153,7 @@
 
     <div class="fx-layer" id="fxLayer" aria-hidden="true"></div>
     <div class="toasts" id="toasts"></div>
+    <div class="tile-hover-tip" id="tileHoverTip" aria-hidden="true"></div>
     <div class="tile-inspector" id="tileInspector"></div>
     <div class="dice-overlay" id="diceOverlay" aria-hidden="true"></div>
     <div class="tip" id="tip"><span id="tipText"></span><button id="tipCancel">取消</button></div>

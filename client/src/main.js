@@ -8,6 +8,19 @@ import { ROOM_STATUS, WS_CLIENT, WS_SERVER, QUICK_EMOTES } from '@shared/protoco
 import { sfx, toggleSound } from './audio.js';
 import { api, createGameSocket, getToken, setToken } from './api.js';
 import { Scene3D } from './scene3d.js';
+import {
+  renderCardArt, renderRelicArt, renderHandCardHTML,
+  renderPickCardHTML, renderPickRelicHTML, bindCardTilt
+} from './cardArt.js';
+import {
+  flyCardToBoard, flyCoinsToHUD, flashVignette, showTurnBanner
+} from './vfx.js';
+
+bindCardTilt(document);
+
+let pendingDealAnim = false;
+let lastBannerKey = '';
+let pendingCardSourceRect = null;
 
 const $ = s => document.querySelector(s);
 const fmt = n => Math.round(n).toLocaleString('en-US');
@@ -79,7 +92,8 @@ const scene3d = new Scene3D($('#glWrap'), {
   getRentOf: t => rentOf(t),
   isValidTarget: (kind, t) => validTarget(kind, t),
   onTileClick: i => onTileClick(i),
-  onTileInspect: i => showTileInspector(i)
+  onTileInspect: i => showTileInspector(i),
+  onTileHover: (i, cx, cy) => showTileHoverTip(i, cx, cy)
 });
 
 // ---------- DECK ENGINE ----------
@@ -139,6 +153,16 @@ function floatText(tileIdx, text, kind = 'gain') {
   el.style.top = `${Math.round(pt.y)}px`;
   layer.appendChild(el);
   setTimeout(() => el.remove(), 1150);
+}
+
+function celebrateCashGain(tileIdx, playerIdx, coinCount = 6, big = false) {
+  if (!scene3d || !scene3d.inMatch) return;
+  scene3d.triggerReaction(playerIdx, 'happy', 1.25);
+  if (playerIdx === mySeatIdx()) {
+    const pt = scene3d.projectTileToScreen(tileIdx, 1.2);
+    flyCoinsToHUD(pt, coinCount);
+    if (big) flashVignette('gain');
+  }
 }
 function modal({ title, color, body, buttons }) {
   const g = GEN;
@@ -210,7 +234,7 @@ function renderHUD() {
 
   $('#relicsRow').innerHTML = me.relics.map(rid => {
     const r = getRelic(rid);
-    return `<span class="relic-chip clickable" data-rid="${rid}" title="${r.desc}">${r.ico} ${r.name}</span>`;
+    return `<span class="relic-chip clickable" data-rid="${rid}" title="${r.desc}">${renderRelicArt(rid, { className: 'relic-chip-svg' })}<span>${r.name}</span></span>`;
   }).join('') + (me.debt > 0 ? `<span class="debt-badge">💳 债¥${fmt(me.debt)}</span>` : '');
 
   const can = onlineMode
@@ -220,16 +244,15 @@ function renderHUD() {
   $('#handDock').innerHTML = handArr.map((inst, idx) => {
     const c = inst.displayName ? inst : cardSpec(inst);
     const dis = !can || me.energy < c.cost;
-    const typeCol = c.kind === 'move' ? '#2563eb' : (c.isAttack ? '#ef4444' : '#10b981');
-    const typeLbl = c.kind === 'move' ? '移动' : (c.isAttack ? '破坏' : '策略');
-    return `<button class="rcard ${c.up ? 'upgraded' : ''}" data-hidx="${idx}" style="--rb:${RARITY_COL[c.rarity]};--rt:${typeCol}" ${dis ? 'disabled' : ''}>
-      <span class="rcard-cost">${c.cost}</span>
-      <span class="rcard-type">${typeLbl}</span>
-      <span class="rcard-ico">${c.ico}</span>
-      <span class="rcard-name">${c.displayName}</span>
-      <span class="rcard-desc">${c.desc}</span>
-    </button>`;
+    return renderHandCardHTML(c, idx, { disabled: dis });
   }).join('');
+  if (pendingDealAnim) {
+    pendingDealAnim = false;
+    $('#handDock').querySelectorAll('.rcard').forEach((el, i) => {
+      el.style.setProperty('--deal-i', i);
+      el.classList.add('deal-in');
+    });
+  }
 
   const rb = $('#rollBtn');
   rb.disabled = !can;
@@ -776,12 +799,24 @@ async function playOnlineEvents(events) {
         await new Promise(r => setTimeout(r, 145));
       }
     } else if (ev.type === 'vfx') {
-      if (ev.kind === 'coins') { sfx.coin(); scene3d.burstCoins(ev.tileIdx, 14); }
-      else if (ev.kind === 'confetti') { sfx.build(); scene3d.burstConfetti(ev.tileIdx, ev.color ? parseInt(String(ev.color).replace('#', ''), 16) : 0xffd426, 18); }
-      else if (ev.kind === 'explosion') { sfx.pay(); scene3d.burstExplosion(ev.tileIdx); }
-      else if (ev.kind === 'portal') { sfx.coin(); scene3d.burstPortal(ev.tileIdx); }
+      if (ev.kind === 'coins') {
+        sfx.coin(); scene3d.burstCoins(ev.tileIdx, 14);
+        if (S && ev.seat !== undefined) celebrateCashGain(ev.tileIdx, ev.seat, 7);
+      }
+      else if (ev.kind === 'confetti') {
+        sfx.build(); scene3d.burstConfetti(ev.tileIdx, ev.color ? parseInt(String(ev.color).replace('#', ''), 16) : 0xffd426, 18);
+        if (S && ev.seat !== undefined) scene3d.triggerReaction(ev.seat, 'happy', 1.3);
+      }
+      else if (ev.kind === 'explosion') {
+        sfx.pay(); scene3d.burstExplosion(ev.tileIdx); scene3d.punchFov(1.8); flashVignette('hit');
+        if (S && ev.seat !== undefined) scene3d.triggerReaction(ev.seat, 'shock', 1.4);
+      }
+      else if (ev.kind === 'portal') { sfx.coin(); scene3d.burstPortal(ev.tileIdx); scene3d.punchFov(-1.6); flashVignette('epic'); }
       else if (ev.kind === 'shield') { sfx.coin(); scene3d.burstShield(ev.tileIdx); }
-      else if (ev.kind === 'pay') { sfx.pay(); if (ev.shake) scene3d.shake(ev.shake); }
+      else if (ev.kind === 'pay') {
+        sfx.pay(); if (ev.shake) { scene3d.shake(ev.shake); flashVignette('hit'); }
+        if (S && ev.seat !== undefined) scene3d.triggerReaction(ev.seat, 'shock', 1.2);
+      }
       if (ev.text) floatText(ev.tileIdx, ev.text, ev.textKind || 'info');
     } else if (ev.type === 'toast') {
       toast(ev.text);
@@ -867,9 +902,7 @@ async function showOnlineStarterModal(choices) {
     title: '🎁 联机开局 · 选择初始遗物',
     color: '#0369a1',
     body: `<div class="muted center" style="margin-bottom:9px">所有玩家同时挑选 1 件遗物，选完立刻开始第 1 回合！</div>
-      <div class="pick-grid">${choices.map(r => `<button class="pick-card" data-v="${r.id}" style="--pb:#ffd426;--pt:#ffd426">
-        <span class="pick-ico">${r.ico}</span><span class="pick-name">${r.name}</span>
-        <span class="pick-tag">${r.style}</span><span class="pick-desc">${r.desc}</span></button>`).join('')}</div>`,
+      <div class="pick-grid">${choices.map(r => renderPickRelicHTML(r, { dataV: r.id })).join('')}</div>`,
     buttons: [{ label: '随机选一个', v: choices[0].id }]
   });
   if (onlineMode) gameSocket.send(WS_CLIENT.GAME_ACTION, { kind: 'pick_starter', relicId: v });
@@ -910,18 +943,14 @@ async function showOnlinePromptModal(pr) {
     v = await modal({
       title: pr.title, color: '#0369a1',
       body: `<div class="muted center" style="margin-bottom:9px">${pr.subtitle}${pr.autoUp ? '（⚒️大师铁砧：自动强化为+！）' : ''}</div>
-        <div class="pick-grid">${pr.choices.map(c => `<button class="pick-card" data-v="${c.id}" style="--pb:${RARITY_COL[c.rarity]};--pt:${RARITY_COL[c.rarity]}">
-          <span class="pick-ico">${c.ico}</span><span class="pick-name">${c.name}${pr.autoUp ? '+' : ''}</span>
-          <span class="pick-tag">⚡${pr.autoUp ? c.upCost : c.cost}</span><span class="pick-desc">${pr.autoUp ? c.upDesc : c.desc}</span></button>`).join('')}</div>`,
+        <div class="pick-grid">${pr.choices.map(c => renderPickCardHTML(c, { dataV: c.id, autoUp: pr.autoUp })).join('')}</div>`,
       buttons: [{ label: '跳过', v: 'skip' }]
     });
   } else if (pr.kind === 'relic') {
     v = await modal({
       title: pr.title, color: '#b45309',
       body: `<div class="muted center" style="margin-bottom:9px">${pr.subtitle}</div>
-        <div class="pick-grid">${pr.choices.map(r => `<button class="pick-card" data-v="${r.id}" style="--pb:#ffd426;--pt:#ffd426">
-          <span class="pick-ico">${r.ico}</span><span class="pick-name">${r.name}</span>
-          <span class="pick-tag">${r.style}</span><span class="pick-desc">${r.desc}</span></button>`).join('')}</div>`,
+        <div class="pick-grid">${pr.choices.map(r => renderPickRelicHTML(r, { dataV: r.id })).join('')}</div>`,
       buttons: [{ label: '跳过', v: 'skip' }]
     });
   } else if (pr.kind === 'shop') {
@@ -929,14 +958,8 @@ async function showOnlinePromptModal(pr) {
       title: '🏪 肉鸽构筑商店', color: '#0f766e',
       body: `<div class="muted center" style="margin-bottom:9px">现金 <b style="color:#ffd426">¥${fmt(pr.cash)}</b></div>
         <div class="pick-grid">
-          ${pr.cards.map(c => `<button class="pick-card" data-v="c:${c.id}" ${pr.cash < c.price ? 'disabled' : ''} style="--pb:${RARITY_COL[c.rarity]};--pt:${RARITY_COL[c.rarity]}">
-            <span class="pick-ico">${c.ico}</span><span class="pick-name">${c.name}${pr.autoUp ? '+' : ''}</span>
-            <span class="pick-tag">⚡${pr.autoUp ? c.upCost : c.cost}</span><span class="pick-desc">${pr.autoUp ? c.upDesc : c.desc}</span>
-            <span class="pick-price">¥${fmt(c.price)}</span></button>`).join('')}
-          ${pr.relic ? `<button class="pick-card" data-v="r:${pr.relic.id}" ${pr.cash < pr.relic.price ? 'disabled' : ''} style="--pb:#ffd426;--pt:#ffd426">
-            <span class="pick-ico">${pr.relic.ico}</span><span class="pick-name">${pr.relic.name}</span>
-            <span class="pick-tag">${pr.relic.style}</span><span class="pick-desc">${pr.relic.desc}</span>
-            <span class="pick-price">¥${fmt(pr.relic.price)}</span></button>` : ''}
+          ${pr.cards.map(c => renderPickCardHTML(c, { dataV: `c:${c.id}`, disabled: pr.cash < c.price, autoUp: pr.autoUp, price: c.price, fmt })).join('')}
+          ${pr.relic ? renderPickRelicHTML(pr.relic, { dataV: `r:${pr.relic.id}`, disabled: pr.cash < pr.relic.price, price: pr.relic.price, fmt }) : ''}
         </div>`,
       buttons: [
         ...(pr.canForge ? [{ label: '⚒️ 锻造 ¥700', kind: 'green', v: 'forge' }] : []),
@@ -949,7 +972,7 @@ async function showOnlinePromptModal(pr) {
       title: pr.cost ? `⚒️ 锻造升级卡牌（¥${fmt(pr.cost)}）` : '⚒️ 锻造炉 · 免费强化 1 张牌！',
       color: '#ea580c',
       body: `<div class="deck-list">${pr.candidates.map(c => `<div class="deck-mini clickable forgeable" data-v="${c.uid}">
-        <span style="font-size:18px">${c.ico}</span><b>${c.name} → <span style="color:#6ee7b7">${c.name}+</span></b>
+        <div class="deck-mini-art">${renderCardArt(c)}</div><b>${c.name} → <span style="color:#059669">${c.name}+</span></b>
         <small>⚡${c.cost}→⚡${c.upCost} · ${c.upDesc}</small></div>`).join('')}</div>`,
       buttons: [{ label: '取消', v: 'skip' }]
     });
@@ -957,7 +980,7 @@ async function showOnlinePromptModal(pr) {
     v = await modal({
       title: `🔥 焚毁精简卡组（¥${fmt(pr.cost)}）`, color: '#be123c',
       body: `<div class="deck-list">${pr.candidates.map(c => `<div class="deck-mini clickable burnable" data-v="${c.uid}">
-        <span style="font-size:18px">${c.ico}</span><b>${c.displayName} (⚡${c.cost})</b><small>${c.desc}</small></div>`).join('')}</div>`,
+        <div class="deck-mini-art">${renderCardArt(c)}</div><b>${c.displayName} (⚡${c.cost})</b><small>${c.desc}</small></div>`).join('')}</div>`,
       buttons: [{ label: '取消', v: 'skip' }]
     });
   }
@@ -1050,13 +1073,7 @@ async function pickRelicModal(p, title, subtitle) {
   const v = await modal({
     title, color: '#d97706',
     body: `<div class="muted center" style="margin-bottom:9px">${subtitle}</div>
-      <div class="pick-grid">${avail.map(r => `
-        <button class="pick-card" data-v="${r.id}" style="--pb:#ffd426;--pt:#ffd426">
-          <span class="pick-ico">${r.ico}</span>
-          <span class="pick-name">${r.name}</span>
-          <span class="pick-tag">${r.style}</span>
-          <span class="pick-desc">${r.desc}</span>
-        </button>`).join('')}</div>`,
+      <div class="pick-grid">${avail.map(r => renderPickRelicHTML(r, { dataV: r.id })).join('')}</div>`,
     buttons: []
   });
   if (v) { p.relics.push(v); sfx.coin(); const r = getRelic(v); toast(`获得遗物 ${r.ico} <b>${r.name}</b>！`); renderHUD(); }
@@ -1068,13 +1085,7 @@ async function draftCardModal(p, title, subtitle) {
   const v = await modal({
     title, color: '#6d28d9',
     body: `<div class="muted center" style="margin-bottom:9px">${subtitle}${autoUp ? '（⚒️大师铁砧：自动强化+！）' : ''}</div>
-      <div class="pick-grid">${picks.map(c => `
-        <button class="pick-card" data-v="${c.id}" style="--pb:${autoUp ? '#34d399' : RARITY_COL[c.rarity]};--pt:${RARITY_COL[c.rarity]}">
-          <span class="pick-ico">${c.ico}</span>
-          <span class="pick-name" style="${autoUp ? 'color:#6ee7b7' : ''}">${c.name}${autoUp ? '+' : ''}</span>
-          <span class="pick-tag">⚡${autoUp ? c.upCost : c.cost}</span>
-          <span class="pick-desc">${autoUp ? c.upDesc : c.desc}</span>
-        </button>`).join('')}</div>`,
+      <div class="pick-grid">${picks.map(c => renderPickCardHTML(c, { dataV: c.id, autoUp })).join('')}</div>`,
     buttons: [{ label: '跳过（改领 ¥600）', v: 'skip' }]
   });
   if (v === 'skip') { p.cash += 600; sfx.coin(); toast('跳过选牌，获得 ¥600'); }
@@ -1088,12 +1099,12 @@ async function forgeUpgradeModal(p, cost = 0) {
   const v = await modal({
     title: cost ? `⚒️ 锻造升级卡牌（¥${fmt(cost)}）` : '⚒️ 锻造炉 · 免费强化 1 张牌！',
     color: '#ea580c',
-    body: `<div class="muted center" style="margin-bottom:8px">点击任意卡牌永久强化为绿色「+」版本：</div>
+    body: `<div class="muted center" style="margin-bottom:8px">点击任意卡牌永久强化为镭射「+」版本：</div>
       <div class="deck-list">${cands.map(inst => {
         const b = CARDS_DB[inst.id];
         return `<div class="deck-mini clickable forgeable" data-v="${inst.uid}">
-          <span style="font-size:18px">${b.ico}</span>
-          <b>${b.name} → <span style="color:#6ee7b7">${b.name}+</span></b>
+          <div class="deck-mini-art">${renderCardArt(b)}</div>
+          <b>${b.name} → <span style="color:#059669">${b.name}+</span></b>
           <small>⚡${b.cost}→⚡${b.upCost} · ${b.upDesc}</small>
         </div>`;
       }).join('')}</div>`,
@@ -1123,7 +1134,7 @@ async function showDeckModal(burnMode = false) {
       <div class="deck-list">${deckArr.map(inst => {
         const c = inst.displayName ? inst : cardSpec(inst);
         return `<div class="deck-mini ${c.up ? 'is-up' : ''} ${burnMode ? 'clickable burnable' : ''}" ${burnMode ? `data-v="${inst.uid}"` : ''}>
-          <span style="font-size:18px">${c.ico}</span>
+          <div class="deck-mini-art">${renderCardArt(c)}</div>
           <b>${c.displayName} (⚡${c.cost})</b>
           <small>${c.desc}</small>
         </div>`;
@@ -1146,6 +1157,11 @@ async function startTurn() {
   p.playedThisTurn = 0; p.recyclerEnergyUsed = false; p.tempBuyDisc = 0;
   p.maxEnergy = 2 + (hasRelic(p, 'gambler') ? 1 : 0) + (hasRelic(p, 'wallst') && p.debt > 0 ? 1 : 0);
   p.energy = p.maxEnergy;
+  const turnKey = `${S.round}:${S.turn}`;
+  if (turnKey !== lastBannerKey) {
+    lastBannerKey = turnKey;
+    showTurnBanner(p.name, p.color, Boolean(p.human));
+  }
   renderHUD();
 
   if (p.jail > 0) {
@@ -1154,6 +1170,7 @@ async function startTurn() {
   }
   if (p.human && !AUTO) {
     drawCards(p, hasRelic(p, 'gambler') ? 4 : 3);
+    pendingDealAnim = true;
     S.phase = 'human'; renderHUD(); return;
   }
   await wait(440);
@@ -1214,11 +1231,12 @@ function renderDieSvg(val) {
   const isRed = n === 1 || n === 4;
   const r = n === 1 ? 12.5 : 8.8;
   const pips = DIE_PIPS_SVG[n].map(([x, y]) =>
-    `<circle cx="${x}" cy="${y}" r="${r}" fill="${isRed ? '#ef233c' : '#141736'}"/><circle cx="${x - r * 0.28}" cy="${y - r * 0.28}" r="${r * 0.26}" fill="rgba(255,255,255,0.4)"/>`
+    `<circle cx="${x}" cy="${y}" r="${r}" fill="${isRed ? '#f43f5e' : '#4a2e22'}"/><circle cx="${x - r * 0.28}" cy="${y - r * 0.28}" r="${r * 0.28}" fill="rgba(255,255,255,0.48)"/>`
   ).join('');
   return `<svg class="die-svg" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
-    <rect x="4" y="4" width="92" height="92" rx="20" fill="#fffdf8" stroke="#141736" stroke-width="7"/>
-    <rect x="11" y="11" width="78" height="78" rx="14" fill="none" stroke="#e2e8f0" stroke-width="2.5"/>
+    <rect x="4" y="4" width="92" height="92" rx="24" fill="#fffaf0" stroke="#5c3a2c" stroke-width="6"/>
+    <rect x="12" y="11" width="76" height="22" rx="11" fill="rgba(255,255,255,0.72)"/>
+    <rect x="11" y="11" width="78" height="78" rx="18" fill="none" stroke="#f1dfc7" stroke-width="2.5"/>
     ${pips}
   </svg>`;
 }
@@ -1288,6 +1306,7 @@ async function move(p, steps) {
       const sal = SALARY * (hasRelic(p, 'double_sal') ? 2 : 1);
       p.cash += sal; sfx.coin();
       scene3d.burstCoins(0, 16);
+      celebrateCashGain(0, p.id, 8, true);
       floatText(0, `+¥${fmt(sal)}`, 'gain');
       toast(`${nm(p)} 经过起点，领薪 ¥${fmt(sal)}`);
       if (p.debt > 0) {
@@ -1303,6 +1322,8 @@ async function move(p, steps) {
     if (t.block) {
       t.block = false; scene3d.updateTile(t.i); sfx.pay();
       scene3d.burstExplosion(t.i);
+      scene3d.triggerReaction(p.id, 'shock', 1.35);
+      if (p.id === mySeatIdx()) flashVignette('hit');
       floatText(t.i, '🚧 拦停!', 'loss');
       if (s < steps - 1) { toast(`${nm(p)} 被路障拦下了！`); break; }
     }
@@ -1375,6 +1396,7 @@ async function landProp(p, t) {
       t.level = hasRelic(p, 'land_god') ? 1 : 0;
       sfx.build(); scene3d.updateTile(t.i);
       scene3d.burstConfetti(t.i, parseInt(p.color.slice(1), 16), 18);
+      scene3d.triggerReaction(p.id, 'happy', 1.3);
       floatText(t.i, `🏡 购入!`, 'info');
       toast(`${nm(p)} 买下 ${t.name}${t.level ? '（🌟直接升小屋！）' : ''}`);
     }
@@ -1394,6 +1416,8 @@ async function landProp(p, t) {
     if (yes) {
       p.cash -= c; t.level++; sfx.build(); scene3d.updateTile(t.i);
       scene3d.burstConfetti(t.i, 0xffd426, 22);
+      scene3d.triggerReaction(p.id, 'happy', 1.4);
+      if (p.id === mySeatIdx()) flashVignette('gain');
       floatText(t.i, `🏗️ ${LEVEL_NAMES[t.level]}!`, 'gain');
       toast(`${nm(p)} 把 ${t.name} 升为${LEVEL_NAMES[t.level]}！`);
     }
@@ -1466,14 +1490,8 @@ async function rogueShop(p) {
     title: '🏪 肉鸽构筑商店', color: '#0f766e',
     body: `<div class="muted center" style="margin-bottom:9px">现金 <b style="color:#ffd426">¥${fmt(p.cash)}</b> · 买牌 / 买遗物 / 锻造升级 / 删牌</div>
       <div class="pick-grid">
-        ${cards.map(c => `<button class="pick-card" data-v="c:${c.id}" ${p.cash < c.price ? 'disabled' : ''} style="--pb:${RARITY_COL[c.rarity]};--pt:${RARITY_COL[c.rarity]}">
-          <span class="pick-ico">${c.ico}</span><span class="pick-name">${c.name}${autoUp ? '+' : ''}</span>
-          <span class="pick-tag">⚡${autoUp ? c.upCost : c.cost}</span><span class="pick-desc">${autoUp ? c.upDesc : c.desc}</span>
-          <span class="pick-price">¥${fmt(c.price)}</span></button>`).join('')}
-        ${relic ? `<button class="pick-card" data-v="r:${relic.id}" ${p.cash < relic.price ? 'disabled' : ''} style="--pb:#ffd426;--pt:#ffd426">
-          <span class="pick-ico">${relic.ico}</span><span class="pick-name">${relic.name}</span>
-          <span class="pick-tag">${relic.style}</span><span class="pick-desc">${relic.desc}</span>
-          <span class="pick-price">¥${fmt(relic.price)}</span></button>` : ''}
+        ${cards.map(c => renderPickCardHTML(c, { dataV: `c:${c.id}`, disabled: p.cash < c.price, autoUp, price: c.price, fmt })).join('')}
+        ${relic ? renderPickRelicHTML(relic, { dataV: `r:${relic.id}`, disabled: p.cash < relic.price, price: relic.price, fmt }) : ''}
       </div>`,
     buttons: [
       { label: '⚒️ 锻造升级 ¥700', kind: 'green', v: 'forge' },
@@ -1516,8 +1534,16 @@ async function pay(p, amt, to) {
   }
   p.cash -= amt;
   floatText(p.pos, `-¥${fmt(amt)}`, 'loss');
-  if (amt >= 1500) scene3d.shake(0.24);
-  if (to) { to.cash += amt; scene3d.burstCoins(to.pos, 10); floatText(to.pos, `+¥${fmt(amt)}`, 'gain'); }
+  scene3d.triggerReaction(p.id, 'shock', 1.25);
+  if (p.id === mySeatIdx() && amt >= 800) flashVignette('hit');
+  if (amt >= 1500) { scene3d.shake(0.24); scene3d.punchFov(1.5); }
+  if (to) {
+    to.cash += amt;
+    scene3d.launchArc(p.pos, to.pos, 0xffd426);
+    scene3d.burstCoins(to.pos, 10);
+    celebrateCashGain(to.pos, to.id, 6);
+    floatText(to.pos, `+¥${fmt(amt)}`, 'gain');
+  }
   sfx.pay(); renderHUD(); return true;
 }
 
@@ -1605,10 +1631,13 @@ async function playHandCard(handIdx) {
   if (!inst) return;
   const c = inst.displayName ? inst : cardSpec(inst);
   if (p.energy < c.cost) return;
+  const srcBtn = document.querySelector(`#handDock [data-hidx="${handIdx}"]`);
+  const srcRect = srcBtn ? srcBtn.getBoundingClientRect() : null;
 
   if (c.id === 'block' || c.id === 'demolish' || c.id === 'free_up' || c.id === 'takeover') {
     S.targetCardIdx = handIdx;
-    if (!S.tiles.some(t => validTarget(c.id, t))) { S.targetCardIdx = -1; return toast('场上暂无符合条件的目标格'); }
+    pendingCardSourceRect = srcRect;
+    if (!S.tiles.some(t => validTarget(c.id, t))) { S.targetCardIdx = -1; pendingCardSourceRect = null; return toast('场上暂无符合条件的目标格'); }
     S.phase = 'target'; S.target = c.id;
     showTip(c.id === 'block' ? '点击 3D 棋盘格放置路障' : c.id === 'demolish' ? '点击闪烁敌方地产拆楼' : c.id === 'free_up' ? '点击你的地产免费升级' : '点击敌方地产强行收购！');
     renderHUD(); return;
@@ -1622,6 +1651,7 @@ async function playHandCard(handIdx) {
       buttons: [{ label: '取消', v: 'x' }]
     });
     if (v === 'x' || S.phase !== 'human') return;
+    flyCardToBoard(srcRect, c, scene3d.projectTileToScreen(p.pos, 1.3));
     if (onlineMode) {
       gameSocket.send(WS_CLIENT.GAME_ACTION, { kind: 'play_card', handIdx, steps: +v });
       return;
@@ -1630,6 +1660,7 @@ async function playHandCard(handIdx) {
     return rollAndMove(p, +v, true).catch(onErr);
   }
 
+  flyCardToBoard(srcRect, c, scene3d.projectTileToScreen(p.pos, 1.3));
   if (onlineMode) {
     sfx.coin();
     gameSocket.send(WS_CLIENT.GAME_ACTION, { kind: 'play_card', handIdx });
@@ -1640,49 +1671,67 @@ async function playHandCard(handIdx) {
   sfx.coin();
 
   if (c.id === 'step_2' || c.id === 'step_4') return rollAndMove(p, c.id === 'step_2' ? 2 : 4, false).catch(onErr);
-  if (c.id === 'sprint') { if (c.up) p.cash += 400; return rollAndMove(p, c.up ? 7 + rand(6) : 5 + rand(6), true).catch(onErr); }
-  if (c.id === 'stay') { if (c.up) p.cash += 400; return rollAndMove(p, 0, false).catch(onErr); }
+  if (c.id === 'sprint') { if (c.up) { p.cash += 400; celebrateCashGain(p.pos, p.id, 4); } return rollAndMove(p, c.up ? 7 + rand(6) : 5 + rand(6), true).catch(onErr); }
+  if (c.id === 'stay') { if (c.up) { p.cash += 400; celebrateCashGain(p.pos, p.id, 4); } return rollAndMove(p, 0, false).catch(onErr); }
   if (c.id === 'teleport') {
     const empties = S.tiles.filter(t => t.type === 'p' && t.owner === -1);
     const dest = empties.length ? empties[rand(empties.length)].i : 0;
     if (c.up) p.tempBuyDisc = 500;
+    scene3d.launchArc(p.pos, dest, 0x56cfe1);
     scene3d.burstPortal(p.pos);
     p.pos = dest; scene3d.syncPlayers(p.id);
     scene3d.burstPortal(dest);
+    scene3d.punchFov(-1.8);
+    flashVignette('epic');
     floatText(dest, '🌀 瞬移!', 'info');
     toast(`🌀 瞬移至【${S.tiles[dest].name}】！`);
     return rollAndMove(p, 0, false).catch(onErr);
   }
 
-  if (c.id === 'cash_in') { const g = c.up ? 1500 : 850; p.cash += g; scene3d.burstCoins(p.pos, 12); floatText(p.pos, `+¥${fmt(g)}`, 'gain'); toast(`💵 获得 ¥${fmt(g)}！`); }
-  else if (c.id === 'shield') { const g = c.up ? 2 : 1; p.shields += g; scene3d.burstShield(p.pos); floatText(p.pos, `🛡️ +${g}盾`, 'info'); toast(`🛡️ 获得 ${g} 层免租护盾！`); }
-  else if (c.id === 'dividend') { const n = S.tiles.filter(t => t.owner === p.id).length; const g = Math.max(400, n * (c.up ? 650 : 400)); p.cash += g; scene3d.burstCoins(p.pos, 14); floatText(p.pos, `+¥${fmt(g)}`, 'gain'); toast(`📈 地产分红 ¥${fmt(g)}！`); }
-  else if (c.id === 'draw2') { p.energy += c.up ? 2 : 1; drawCards(p, c.up ? 3 : 2); toast(`✨ 抽 ${c.up ? 3 : 2} 牌且 +${c.up ? 2 : 1}⚡！`); }
+  if (c.id === 'cash_in') { const g = c.up ? 1500 : 850; p.cash += g; scene3d.burstCoins(p.pos, 12); celebrateCashGain(p.pos, p.id, 7, true); floatText(p.pos, `+¥${fmt(g)}`, 'gain'); toast(`💵 获得 ¥${fmt(g)}！`); }
+  else if (c.id === 'shield') { const g = c.up ? 2 : 1; p.shields += g; scene3d.burstShield(p.pos); scene3d.triggerReaction(p.id, 'happy', 1.1); floatText(p.pos, `🛡️ +${g}盾`, 'info'); toast(`🛡️ 获得 ${g} 层免租护盾！`); }
+  else if (c.id === 'dividend') { const n = S.tiles.filter(t => t.owner === p.id).length; const g = Math.max(400, n * (c.up ? 650 : 400)); p.cash += g; scene3d.burstCoins(p.pos, 14); celebrateCashGain(p.pos, p.id, 8, true); floatText(p.pos, `+¥${fmt(g)}`, 'gain'); toast(`📈 地产分红 ¥${fmt(g)}！`); }
+  else if (c.id === 'draw2') { p.energy += c.up ? 2 : 1; drawCards(p, c.up ? 3 : 2); pendingDealAnim = true; scene3d.triggerReaction(p.id, 'happy', 1.1); toast(`✨ 抽 ${c.up ? 3 : 2} 牌且 +${c.up ? 2 : 1}⚡！`); }
   else if (c.id === 'salvage') {
-    if (p.hand.length) { discardCardFromHand(p, rand(p.hand.length), true); p.cash += c.up ? 1450 : 900; drawCards(p, 1); toast(`♻️ 弃牌变现 ¥${c.up ? 1450 : 900} 并抽 1 牌！`); }
-    else { p.cash += 500; drawCards(p, 1); toast('♻️ 获保底 ¥500 并抽 1 牌'); }
+    if (p.hand.length) { discardCardFromHand(p, rand(p.hand.length), true); p.cash += c.up ? 1450 : 900; drawCards(p, 1); celebrateCashGain(p.pos, p.id, 6); toast(`♻️ 弃牌变现 ¥${c.up ? 1450 : 900} 并抽 1 牌！`); }
+    else { p.cash += 500; drawCards(p, 1); celebrateCashGain(p.pos, p.id, 4); toast('♻️ 获保底 ¥500 并抽 1 牌'); }
   } else if (c.id === 'overhaul') {
     const cnt = p.hand.length; while (p.hand.length) discardCardFromHand(p, 0, true);
-    p.cash += cnt * (c.up ? 700 : 450); drawCards(p, c.up ? 3 : 2);
+    p.cash += cnt * (c.up ? 700 : 450); drawCards(p, c.up ? 3 : 2); pendingDealAnim = true;
+    celebrateCashGain(p.pos, p.id, 7);
     toast(`🌪️ 弃 ${cnt} 牌得 ¥${fmt(cnt * (c.up ? 700 : 450))}，补抽新牌！`);
-  } else if (c.id === 'loan_card') { p.cash += c.up ? 3600 : 2500; p.debt += 1500; toast(`💳 获融资 ¥${c.up ? 3600 : 2500}！`); }
+  } else if (c.id === 'loan_card') { p.cash += c.up ? 3600 : 2500; p.debt += 1500; celebrateCashGain(p.pos, p.id, 8); toast(`💳 获融资 ¥${c.up ? 3600 : 2500}！`); }
   else if (c.id === 'dump_debt') {
     const richest = alive().filter(o => o !== p).sort((a, b) => worth(b) - worth(a))[0];
     if (richest) {
+      scene3d.launchArc(p.pos, richest.pos, 0xff4d6d);
+      scene3d.triggerReaction(richest.id, 'shock', 1.3);
       if (p.debt > 0) { const s = Math.min(c.up ? 2500 : 1500, p.debt); p.debt -= s; richest.debt += s; toast(`📉 甩给 ${nm(richest)} ¥${fmt(s)} 贷款！`); }
-      else { const s = Math.min(c.up ? 1400 : 900, richest.cash); richest.cash -= s; p.cash += s; toast(`📉 向 ${nm(richest)} 征收 ¥${fmt(s)}！`); }
+      else { const s = Math.min(c.up ? 1400 : 900, richest.cash); richest.cash -= s; p.cash += s; celebrateCashGain(richest.pos, p.id, 6); toast(`📉 向 ${nm(richest)} 征收 ¥${fmt(s)}！`); }
     }
   } else if (c.id === 'quake_tax') {
     let tot = 0;
+    scene3d.shake(0.3);
     alive().filter(o => o !== p).forEach(o => {
       const lvs = S.tiles.filter(x => x.owner === o.id).reduce((s, x) => s + x.level, 0);
       const a = Math.min(o.cash, Math.max(200, lvs * (c.up ? 420 : 250)));
       o.cash -= a; p.cash += a; tot += a;
+      scene3d.launchArc(o.pos, p.pos, 0xff922b);
+      scene3d.triggerReaction(o.id, 'shock', 1.2);
     });
+    celebrateCashGain(p.pos, p.id, 8, true);
     toast(`🌋 地产震荡：共收取 ¥${fmt(tot)}！`);
   } else if (c.id === 'siphon') {
     let tot = 0;
-    alive().forEach(o => { if (o !== p) { const a = Math.min(c.up ? 850 : 550, o.cash); o.cash -= a; p.cash += a; tot += a; } });
+    alive().forEach(o => {
+      if (o !== p) {
+        const a = Math.min(c.up ? 850 : 550, o.cash);
+        o.cash -= a; p.cash += a; tot += a;
+        scene3d.launchArc(o.pos, p.pos, 0xec4899);
+        scene3d.triggerReaction(o.id, 'shock', 1.2);
+      }
+    });
+    celebrateCashGain(p.pos, p.id, 8, true);
     toast(`🧲 资本收割 ¥${fmt(tot)}！`);
   }
   renderHUD();
@@ -1692,6 +1741,17 @@ function onTileClick(i) {
   if (S.phase !== 'target') return;
   const t = S.tiles[i];
   if (!validTarget(S.target, t)) return toast('不能选这个格子');
+  const seat = mySeatIdx();
+  const me = S.players[seat] || S.players[0];
+  const cardInst = me?.hand?.[S.targetCardIdx];
+  const cardObj = cardInst ? (cardInst.displayName ? cardInst : cardSpec(cardInst)) : null;
+  if (cardObj) {
+    flyCardToBoard(pendingCardSourceRect, cardObj, scene3d.projectTileToScreen(i, 1.0));
+    const arcColor = S.target === 'free_up' ? 0x34d399 : (S.target === 'takeover' ? 0xc084fc : 0xff4d6d);
+    scene3d.launchArc(me.pos, i, arcColor);
+  }
+  pendingCardSourceRect = null;
+
   if (onlineMode) {
     const idx = S.targetCardIdx;
     cancelTarget();
@@ -1700,12 +1760,12 @@ function onTileClick(i) {
   }
   const p = S.players[0];
   const kind = S.target, c = consumeHandCard(p, S.targetCardIdx);
-  if (kind === 'block') { t.block = true; if (c.up) p.cash += 350; scene3d.updateTile(i); floatText(i, '🚧 路障!', 'info'); toast(`🚧 在 ${t.name} 放了路障`); }
-  else if (kind === 'demolish') { t.level = Math.max(0, t.level - (c.up ? 2 : 1)); scene3d.updateTile(i); scene3d.burstExplosion(i); floatText(i, '💣 拆毁!', 'loss'); triggerSharkRelic(p); sfx.pay(); toast(`💣 拆毁 ${t.name} 建筑！`); }
-  else if (kind === 'free_up') { t.level++; scene3d.updateTile(i); scene3d.burstConfetti(i, 0x4ade80, 20); floatText(i, `🏗️ ${LEVEL_NAMES[t.level]}!`, 'gain'); sfx.build(); toast(`🏗️ ${t.name} 免费升为${LEVEL_NAMES[t.level]}！`); }
+  if (kind === 'block') { t.block = true; if (c.up) { p.cash += 350; celebrateCashGain(i, p.id, 4); } scene3d.updateTile(i); floatText(i, '🚧 路障!', 'info'); toast(`🚧 在 ${t.name} 放了路障`); }
+  else if (kind === 'demolish') { t.level = Math.max(0, t.level - (c.up ? 2 : 1)); scene3d.updateTile(i); scene3d.burstExplosion(i); scene3d.punchFov(1.8); flashVignette('hit'); floatText(i, '💣 拆毁!', 'loss'); triggerSharkRelic(p); sfx.pay(); toast(`💣 拆毁 ${t.name} 建筑！`); }
+  else if (kind === 'free_up') { t.level++; scene3d.updateTile(i); scene3d.burstConfetti(i, 0x4ade80, 20); scene3d.triggerReaction(p.id, 'happy', 1.3); flashVignette('gain'); floatText(i, `🏗️ ${LEVEL_NAMES[t.level]}!`, 'gain'); sfx.build(); toast(`🏗️ ${t.name} 免费升为${LEVEL_NAMES[t.level]}！`); }
   else if (kind === 'takeover') {
     const old = S.players[t.owner], cost = Math.round(t.price * (c.up ? 1 : 1.2));
-    p.cash -= cost; old.cash += cost; t.owner = p.id; scene3d.updateTile(i); scene3d.burstConfetti(i, 0xc084fc, 22); floatText(i, '🤝 收购!', 'info'); triggerSharkRelic(p); sfx.build();
+    p.cash -= cost; old.cash += cost; t.owner = p.id; scene3d.updateTile(i); scene3d.burstConfetti(i, 0xc084fc, 22); scene3d.triggerReaction(p.id, 'happy', 1.3); scene3d.triggerReaction(old.id, 'shock', 1.3); flashVignette('epic'); floatText(i, '🤝 收购!', 'info'); triggerSharkRelic(p); sfx.build();
     toast(`🤝 强行收购 ${t.name}！`);
   }
   cancelTarget();
@@ -1723,6 +1783,43 @@ const SPECIAL_TIPS = {
   park: '开启秘宝箱！从 3 件流派遗物中任选 1 件。',
   bank: '稳健领取 ¥900 分红，或高杠杆贷款 +¥3,000（记 ¥2,400 债）。'
 };
+let lastHoverIdx = -1;
+function showTileHoverTip(idx, clientX, clientY) {
+  const el = $('#tileHoverTip');
+  if (!el) return;
+  if (idx === null || idx === undefined || !S || !scene3d.inMatch || $('#mask').classList.contains('show')) {
+    el.classList.remove('show');
+    lastHoverIdx = -1;
+    return;
+  }
+  const t = S.tiles[idx];
+  if (!t) { el.classList.remove('show'); lastHoverIdx = -1; return; }
+  if (idx !== lastHoverIdx) {
+    lastHoverIdx = idx;
+    if (t.type === 'p') {
+      const owner = t.owner >= 0 ? S.players[t.owner] : null;
+      const isMine = Boolean(owner && owner.human);
+      const stars = owner && t.level > 0 ? ` ${'★'.repeat(t.level)}` : '';
+      const badge = owner
+        ? `<span class="tht-badge" style="background:${owner.color}">${isMine ? '我的' : owner.name}${stars}</span>`
+        : `<span class="tht-badge empty">空地</span>`;
+      const meta = owner
+        ? `租金 <b>¥${fmt(rentOf(t))}</b> · ${LEVEL_NAMES[t.level]}`
+        : `购价 <b>¥${fmt(t.price)}</b> · 基础租 ¥${fmt(rentAt(t, 0))}`;
+      el.innerHTML = `<div class="tht-top"><span class="tht-dot" style="background:${ZONES[t.zone]}"></span><strong>${t.name}</strong>${badge}</div><div class="tht-sub">${meta}${t.block ? ' · 🚧路障' : ''}</div>`;
+    } else {
+      el.innerHTML = `<div class="tht-top"><span class="tht-dot" style="background:${SPECIAL_COLORS[t.type]}"></span><strong>${t.name}</strong><span class="tht-badge empty">功能格</span></div><div class="tht-sub">${SPECIAL_TIPS[t.type] || ''}</div>`;
+    }
+  }
+  const pad = 14;
+  const maxW = 248;
+  const x = Math.min(window.innerWidth - maxW - pad, Math.max(pad, clientX + 16));
+  const y = Math.min(window.innerHeight - 96, Math.max(pad + 50, clientY - 58));
+  el.style.left = `${x}px`;
+  el.style.top = `${y}px`;
+  el.classList.add('show');
+}
+
 function hideTileInspector() {
   const el = $('#tileInspector');
   if (el) el.classList.remove('show');
@@ -1775,6 +1872,7 @@ function showTileInspector(idx) {
 
 function applyWorldUI() {
   const w = WORLDS[worldIdx];
+  document.documentElement.dataset.world = w.id;
   $('#mapEmoji').textContent = w.emoji;
   $('#mapName').textContent = w.name;
   $('#mapTag').textContent = w.tag;
@@ -1787,6 +1885,7 @@ function backToTitle() {
     gameSocket.send(WS_CLIENT.ROOM_LEAVE);
   }
   hideTileInspector();
+  showTileHoverTip(null);
   onlineMode = false;
   onlineRoom = null;
   onlineMeta = null;
@@ -1812,20 +1911,21 @@ function backToTitle() {
 }
 
 // ---------- GLOBAL BINDINGS ----------
-$('#accountBtn').onclick = () => openAccountModal('profile');
-$('#prevMapBtn').onclick = () => { worldIdx = (worldIdx + WORLDS.length - 1) % WORLDS.length; applyWorldUI(); };
-$('#nextMapBtn').onclick = () => { worldIdx = (worldIdx + 1) % WORLDS.length; applyWorldUI(); };
+$('#accountBtn').onclick = () => { sfx.click(); openAccountModal('profile'); };
+$('#prevMapBtn').onclick = () => { sfx.click(); worldIdx = (worldIdx + WORLDS.length - 1) % WORLDS.length; applyWorldUI(); };
+$('#nextMapBtn').onclick = () => { sfx.click(); worldIdx = (worldIdx + 1) % WORLDS.length; applyWorldUI(); };
 document.querySelectorAll('[data-diff]').forEach(b => b.onclick = () => {
+  sfx.click();
   difficulty = b.dataset.diff;
   document.querySelectorAll('[data-diff]').forEach(x => x.classList.toggle('active', x === b));
 });
 
-$('#startRogueBtn').onclick = () => { onlineMode = false; startGame(false).catch(onErr); };
-$('#startQuickBtn').onclick = () => { onlineMode = false; startGame(true).catch(onErr); };
-$('#resumeSaveBtn').onclick = () => resumeFromCloud();
-$('#leaderboardBtn').onclick = () => openLeaderboardModal();
-$('#lobbyBtn').onclick = () => openLobbyModal();
-$('#saveCloudBtn').onclick = () => saveToCloud();
+$('#startRogueBtn').onclick = () => { sfx.click(); onlineMode = false; startGame(false).catch(onErr); };
+$('#startQuickBtn').onclick = () => { sfx.click(); onlineMode = false; startGame(true).catch(onErr); };
+$('#resumeSaveBtn').onclick = () => { sfx.click(); resumeFromCloud(); };
+$('#leaderboardBtn').onclick = () => { sfx.click(); openLeaderboardModal(); };
+$('#lobbyBtn').onclick = () => { sfx.click(); openLobbyModal(); };
+$('#saveCloudBtn').onclick = () => { sfx.click(); saveToCloud(); };
 $('#autoPlayBtn').onclick = () => {
   if (onlineMode && gameSocket?.isConnected()) gameSocket.send(WS_CLIENT.ROOM_AUTOPLAY);
 };
@@ -1856,10 +1956,10 @@ function triggerRoll() {
 }
 
 $('#rollBtn').onclick = triggerRoll;
-$('#handDock').onclick = e => { const b = e.target.closest('[data-hidx]'); if (b && !b.disabled) playHandCard(+b.dataset.hidx).catch(onErr); };
-$('#tipCancel').onclick = cancelTarget;
-$('#viewDeckBtn').onclick = () => { if (S && (S.phase === 'human' || onlineMode)) showDeckModal(false); };
-$('#relicsRow').onclick = e => { const c = e.target.closest('[data-rid]'); if (c) { const r = getRelic(c.dataset.rid); if (r) toast(`${r.ico} <b>${r.name}</b>：${r.desc}`); } };
+$('#handDock').onclick = e => { const b = e.target.closest('[data-hidx]'); if (b && !b.disabled) { sfx.card(); playHandCard(+b.dataset.hidx).catch(onErr); } };
+$('#tipCancel').onclick = () => { sfx.click(); cancelTarget(); };
+$('#viewDeckBtn').onclick = () => { if (S && (S.phase === 'human' || onlineMode)) { sfx.click(); showDeckModal(false); } };
+$('#relicsRow').onclick = e => { const c = e.target.closest('[data-rid]'); if (c) { sfx.click(); const r = getRelic(c.dataset.rid); if (r) toast(`${r.ico} <b>${r.name}</b>：${r.desc}`); } };
 const powerBtn = $('#powerBtn');
 function syncPowerBtn() {
   if (!powerBtn) return;
@@ -1869,19 +1969,21 @@ function syncPowerBtn() {
 syncPowerBtn();
 if (powerBtn) {
   powerBtn.onclick = () => {
+    sfx.click();
     const on = scene3d.togglePowerSave();
     syncPowerBtn();
     toast(on ? '🔋 已开启省电降温模式（30fps / 低功耗渲染）' : '✨ 已切换高画质模式（60fps / 柔光阴影）');
   };
 }
 $('#worldBtn').onclick = () => {
+  sfx.click();
   worldIdx = (worldIdx + 1) % WORLDS.length;
   applyWorldUI();
   toast(`${WORLDS[worldIdx].emoji} 切换世界：<b>${WORLDS[worldIdx].name}</b>`);
 };
-$('#camBtn').onclick = () => toast(`📷 切换视角：${scene3d.cycleCamera()}`);
+$('#camBtn').onclick = () => { sfx.click(); toast(`📷 切换视角：${scene3d.cycleCamera()}`); };
 $('#soundBtn').onclick = e => { e.target.textContent = toggleSound() ? '🔊' : '🔇'; };
-$('#restartBtn').onclick = backToTitle;
+$('#restartBtn').onclick = () => { sfx.click(); backToTitle(); };
 
 document.addEventListener('keydown', e => {
   if (e.code === 'Space' && scene3d.inMatch && S.phase === 'human' && !$('#mask').classList.contains('show')) {

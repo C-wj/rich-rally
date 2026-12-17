@@ -1,0 +1,19 @@
+{
+  "heroes": [null, null, null, null],
+  "buildings": {
+    "1": null,
+    "2": null,
+    "3": null
+  },
+  "landmarks": {
+    "start": null,
+    "shop": null,
+    "bank": null,
+    "forge": null,
+    "jail": null,
+    "park": null,
+    "chance": null,
+    "tax": null
+  },
+  "dice": null
+}
