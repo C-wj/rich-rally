@@ -2,7 +2,8 @@ import './style.css';
 import {
   N_TILES, START_CASH, SALARY, RENT_RATES, LEVEL_NAMES,
   WORLDS, ZONES, BOARD_LAYOUT, CHARS, RELICS, CARDS_DB,
-  ALL_CARD_IDS, STARTER_IDS, RARITY_COL, getRelic
+  ALL_CARD_IDS, STARTER_IDS, RARITY_COL, getRelic,
+  MARKET_EVENTS, getMarketEvent, zoneStats, repayCostOf
 } from '@shared/gameData.js';
 import { ROOM_STATUS, WS_CLIENT, WS_SERVER, QUICK_EMOTES } from '@shared/protocol.js';
 import { sfx, toggleSound } from './audio.js';
@@ -69,19 +70,92 @@ function cardSpec(inst) {
 const cur = () => S.players[S.turn];
 const alive = () => S.players.filter(p => !p.dead);
 const hasRelic = (p, rid) => p.relics.includes(rid);
-const buyPrice = (p, t) => Math.max(200, Math.round(t.price * (hasRelic(p, 'builder') ? 0.75 : 1) / 10) * 10 - (p.tempBuyDisc || 0));
-const upCost = (p, t) => Math.round(t.price * 0.5 * (hasRelic(p, 'builder') ? 0.75 : 1) / 10) * 10;
+function activeMarketEvent() {
+  if (!S?.marketEvent) return null;
+  if (S.marketEvent.name) return S.marketEvent; // already hydrated from online snapshot
+  if (S.round > S.marketEvent.untilRound) return null;
+  const base = getMarketEvent(S.marketEvent.id);
+  return base ? { ...base, left: S.marketEvent.untilRound - S.round + 1 } : null;
+}
+function activeEventId() { return activeMarketEvent()?.id || null; }
+const buyPrice = (p, t) => {
+  let mult = hasRelic(p, 'builder') ? 0.75 : 1;
+  if (activeEventId() === 'build_boom') mult *= 0.75;
+  return Math.max(200, Math.round(t.price * mult / 10) * 10 - (p.tempBuyDisc || 0));
+};
+const upCost = (p, t) => {
+  let mult = hasRelic(p, 'builder') ? 0.75 : 1;
+  if (activeEventId() === 'build_boom') mult *= 0.75;
+  return Math.round(t.price * 0.5 * mult / 10) * 10;
+};
 const worth = p => p.cash - p.debt + S.tiles.filter(t => t.owner === p.id).reduce((s, t) => s + t.price + t.level * Math.round(t.price * 0.5), 0);
 const inflation = () => 1 + Math.floor((S.round - 1) / 5) * 0.5;
 function rentAt(t, lv, ownerObj) {
   const o = ownerObj || (t.owner >= 0 ? S.players[t.owner] : null);
-  const mono = o && S.tiles.filter(x => x.type === 'p' && x.zone === t.zone).every(x => x.owner === o.id);
+  const mono = o && zoneStats(S.tiles, t.zone, o.id).complete;
   let rMult = 1;
   if (o && hasRelic(o, 'rent_king')) rMult += 0.35;
   if (o && hasRelic(o, 'wallst') && o.debt > 0) rMult += 0.40;
+  if (activeEventId() === 'rent_fever') rMult += 0.40;
   return Math.round(t.price * RENT_RATES[lv] * (mono ? 2 : 1) * rMult * inflation() / 10) * 10;
 }
 const rentOf = t => rentAt(t, t.level);
+
+// Tactical landing preview (accounts for roadblocks along path & estimates exact outcome)
+function describeLanding(p, steps) {
+  let pos = p.pos;
+  let hitBlock = false;
+  let passStart = false;
+  for (let s = 0; s < steps; s++) {
+    pos = (pos + 1) % N_TILES;
+    if (pos === 0) passStart = true;
+    if (S.tiles[pos]?.block) {
+      hitBlock = true;
+      break;
+    }
+  }
+  const t = S.tiles[pos];
+  if (!t) return { idx: pos, name: '', tag: '', tone: 'neutral', passStart };
+  if (hitBlock) return { idx: pos, name: t.name, tag: '🚧 路障拦停', tone: 'danger', passStart };
+  if (t.type === 'p') {
+    if (t.owner === -1) {
+      const zs = zoneStats(S.tiles, t.zone, p.id);
+      const cost = buyPrice(p, t);
+      if (zs.owned + 1 === zs.total) return { idx: pos, name: t.name, tag: `👑 买即垄断 ¥${fmt(cost)}`, tone: 'great', passStart };
+      return { idx: pos, name: t.name, tag: `🏡 空地 ¥${fmt(cost)}`, tone: 'good', passStart };
+    }
+    if (t.owner === p.id) {
+      if (t.level < 3) return { idx: pos, name: t.name, tag: `⬆️ 升${LEVEL_NAMES[t.level + 1]} ¥${fmt(upCost(p, t))}`, tone: 'good', passStart };
+      return { idx: pos, name: t.name, tag: '🏙️ 满级自地', tone: 'neutral', passStart };
+    }
+    let r = rentOf(t);
+    if (hasRelic(p, 'aegis')) r = Math.round(r * 0.7);
+    return { idx: pos, name: t.name, tag: `💸 敌地 -¥${fmt(r)}`, tone: 'danger', passStart };
+  }
+  const map = {
+    start: ['🏁 领双薪', 'great'],
+    park:  ['🎁 秘宝遗物', 'great'],
+    forge: ['⚒️ 免费强化+', 'great'],
+    shop:  ['🏪 构筑商店', 'good'],
+    bank:  ['🏦 分红/清债', 'good'],
+    chance:['❓ 随机事件', 'neutral'],
+    tax:   ['💸 缴税格', 'warn'],
+    jail:  ['🚔 监狱停1轮', 'danger']
+  };
+  const [tag, tone] = map[t.type] || [t.name, 'neutral'];
+  return { idx: pos, name: t.name, tag, tone, passStart };
+}
+
+function celebrateMonopoly(p, tile) {
+  if (!tile || tile.type !== 'p') return;
+  const zs = zoneStats(S.tiles, tile.zone, p.id);
+  if (!zs.complete) return;
+  zs.tiles.forEach(zt => scene3d.burstConfetti(zt.i, 0xffd426, 14));
+  scene3d.triggerReaction(p.id, 'happy', 1.6);
+  if (p.id === mySeatIdx()) flashVignette('gain');
+  floatText(tile.i, '👑 垄断 ×2!', 'gain');
+  toast(`👑 ${nm(p)} 凑齐同色街区垄断！该街区过路费永久 <b>×2</b>！`);
+}
 const nm = p => `<b style="color:${p.color}">${p.name}</b>`;
 const wait = ms => { const g = GEN; return new Promise((res, rej) => setTimeout(() => g === GEN ? res() : rej('stale'), AUTO ? ms * 0.1 : ms)); };
 const onErr = e => { if (e !== 'stale') { console.error(e); toast('出错：' + (e && e.message)); } };
@@ -232,7 +306,11 @@ function renderHUD() {
   const deckLen = deckArr.length || me.deckCount || 0;
   $('#viewDeckBtn').textContent = `📚 牌库 (${deckLen}${upCnt ? `·${upCnt}+` : ''})`;
 
-  $('#relicsRow').innerHTML = me.relics.map(rid => {
+  const mEv = activeMarketEvent();
+  const marketHtml = mEv
+    ? `<span class="market-chip clickable" data-mev="1" style="--mc:${mEv.col || '#f59e0b'}" title="${mEv.desc}">${mEv.ico} ${mEv.name} · 剩${mEv.left}轮</span>`
+    : '';
+  $('#relicsRow').innerHTML = marketHtml + me.relics.map(rid => {
     const r = getRelic(rid);
     return `<span class="relic-chip clickable" data-rid="${rid}" title="${r.desc}">${renderRelicArt(rid, { className: 'relic-chip-svg' })}<span>${r.name}</span></span>`;
   }).join('') + (me.debt > 0 ? `<span class="debt-badge">💳 债¥${fmt(me.debt)}</span>` : '');
@@ -860,6 +938,7 @@ function applyOnlineSnapshot(snap) {
     targetCardIdx: preserveTarget ? S.targetCardIdx : -1,
     over: snap.over,
     hl: snap.hl,
+    marketEvent: snap.marketEvent || null,
     tiles: snap.tiles,
     players: snap.players.map(p => ({ ...p, human: p.id === onlineMySeat }))
   };
@@ -911,9 +990,13 @@ async function showOnlineStarterModal(choices) {
 async function showOnlinePromptModal(pr) {
   let v = 'skip';
   if (pr.kind === 'buy') {
+    const owned = pr.zoneOwned ?? 0;
+    const total = pr.zoneTotal ?? 2;
+    const willMono = owned + 1 === total;
     v = await modal({
       title: `🏡 购买【${pr.tileName}】`, color: '#1e3a8a',
       body: `<div class="deed" style="--zd:${ZONES[pr.zone]}"><div class="deed-top">${pr.tileName}</div><div class="deed-price">¥${fmt(pr.cost)}</div>
+        <div class="deed-mono ${willMono ? 'hot' : ''}">${willMono ? `👑 买下即完成同色垄断 (${total}/${total})，整街租金翻倍 ×2！` : `同色街区进度：已占 ${owned}/${total}（集齐租金 ×2）`}</div>
         <table class="rent">${[0, 1, 2, 3].map(l => `<tr><td>${LEVEL_NAMES[l]}</td><td>过路费 ¥${fmt(pr.rents[l])}</td></tr>`).join('')}</table></div>`,
       buttons: [{ label: '暂不购买', v: 'n' }, { label: `买下 (¥${fmt(pr.cost)})`, kind: 'primary', v: 'y' }]
     });
@@ -934,10 +1017,14 @@ async function showOnlinePromptModal(pr) {
         : [{ label: '支付', kind: 'primary', v: 'pay' }]
     });
   } else if (pr.kind === 'bank') {
+    const btns = [{ label: '领分红 +¥900', kind: 'green', v: 'div' }, { label: '💳 贷款 +¥3,000', kind: 'primary', v: 'loan' }];
+    if (pr.canRepay && pr.debt > 0) {
+      btns.push({ label: `✅ 9折清债 (-¥${fmt(pr.repayCost)})`, kind: 'cyan', v: 'repay' });
+    }
     v = await modal({
       title: '🏦 信贷银行', color: '#b45309',
-      body: `<div class="center muted">稳健领分红，或加杠杆贷款 ¥3,000 疯狂抢地！<br/>当前贷款：¥${fmt(pr.debt)}</div>`,
-      buttons: [{ label: '领分红 +¥900', kind: 'green', v: 'div' }, { label: '💳 贷款 +¥3,000', kind: 'primary', v: 'loan' }]
+      body: `<div class="center muted">稳健领分红、杠杆贷款 ¥3,000，或享 9 折信用优惠提前清债！<br/>当前贷款：<b>¥${fmt(pr.debt)}</b>${pr.debt > 0 ? `（9折清偿仅需 ¥${fmt(pr.repayCost)}）` : ''}</div>`,
+      buttons: btns
     });
   } else if (pr.kind === 'draft') {
     v = await modal({
@@ -962,6 +1049,7 @@ async function showOnlinePromptModal(pr) {
           ${pr.relic ? renderPickRelicHTML(pr.relic, { dataV: `r:${pr.relic.id}`, disabled: pr.cash < pr.relic.price, price: pr.relic.price, fmt }) : ''}
         </div>`,
       buttons: [
+        ...(pr.canReroll ? [{ label: '🔄 刷新 ¥300', kind: 'cyan', v: 'reroll' }] : []),
         ...(pr.canForge ? [{ label: '⚒️ 锻造 ¥700', kind: 'green', v: 'forge' }] : []),
         ...(pr.canBurn ? [{ label: '🔥 删牌 ¥600', kind: 'purple', v: 'burn' }] : []),
         { label: '离开', v: 'skip' }
@@ -1022,7 +1110,7 @@ async function showOnlineGameOver(payload) {
 // ---------- MATCH SETUP & GAME LOOP ----------
 function setupEmptyState() {
   S = {
-    round: 1, turn: 0, phase: 'busy', target: null, targetCardIdx: -1, over: false, hl: -1,
+    round: 1, turn: 0, phase: 'busy', target: null, targetCardIdx: -1, over: false, hl: -1, marketEvent: null,
     tiles: BOARD_LAYOUT.map((l, i) => l[0] === 'p'
       ? { i, type: 'p', zone: l[1], name: l[2], price: l[3], owner: -1, level: 0, block: false }
       : { i, type: l[0], name: l[1], block: false }),
@@ -1155,7 +1243,7 @@ async function startTurn() {
   const p = cur();
   S.phase = 'busy';
   p.playedThisTurn = 0; p.recyclerEnergyUsed = false; p.tempBuyDisc = 0;
-  p.maxEnergy = 2 + (hasRelic(p, 'gambler') ? 1 : 0) + (hasRelic(p, 'wallst') && p.debt > 0 ? 1 : 0);
+  p.maxEnergy = 2 + (hasRelic(p, 'gambler') ? 1 : 0) + (hasRelic(p, 'wallst') && p.debt > 0 ? 1 : 0) + (activeEventId() === 'energy_surge' ? 1 : 0);
   p.energy = p.maxEnergy;
   const turnKey = `${S.round}:${S.turn}`;
   if (turnKey !== lastBannerKey) {
@@ -1178,27 +1266,60 @@ async function startTurn() {
   await rollAndMove(p);
 }
 
+// Personality-driven AI card tactics (阿财: Tycoon, 多多: Disruptor, 金宝: Tactician)
 async function aiPlayCards(p) {
-  if (Math.random() < 0.35) {
-    const tg = S.tiles.filter(t => t.type === 'p' && t.owner >= 0 && t.owner !== p.id && t.level > 0).sort((a, b) => b.level - a.level)[0];
-    if (tg && Math.random() < 0.42) {
-      tg.level--; scene3d.updateTile(tg.i); sfx.pay();
-      scene3d.burstExplosion(tg.i);
-      floatText(tg.i, '💣 拆毁!', 'loss');
-      toast(`${nm(p)} 拆毁了 ${tg.name} 一层建筑！`);
-      triggerBomberRelic(p); triggerSharkRelic(p);
-      renderHUD(); await wait(500);
-    } else if (Math.random() < 0.36) {
-      const foes = alive().filter(o => o !== p);
-      if (foes.length) {
-        const t = S.tiles[(foes[rand(foes.length)].pos + 2 + rand(4)) % N_TILES];
-        if (validTarget('block', t)) {
-          t.block = true; scene3d.updateTile(t.i);
-          floatText(t.i, '🚧 路障!', 'info');
-          toast(`${nm(p)} 在 ${t.name} 放了路障！`);
-          triggerBomberRelic(p); renderHUD(); await wait(460);
-        }
-      }
+  const aggro = difficulty === 'master' ? 0.58 : (difficulty === 'normal' ? 0.44 : 0.32);
+  if (Math.random() > aggro) return;
+  const foes = alive().filter(o => o !== p).sort((a, b) => worth(b) - worth(a));
+  const leader = foes[0];
+
+  // 金宝 (id 3): defensive shield tactician if facing pricey enemy tiles within 6 steps
+  if (p.id === 3 && p.shields < 2) {
+    let dangerAhead = false;
+    for (let d = 1; d <= 6; d++) {
+      const nt = S.tiles[(p.pos + d) % N_TILES];
+      if (nt?.type === 'p' && nt.owner >= 0 && nt.owner !== p.id && rentOf(nt) >= 1000) { dangerAhead = true; break; }
+    }
+    if (dangerAhead && Math.random() < 0.6) {
+      p.shields++;
+      scene3d.burstShield(p.pos);
+      floatText(p.pos, '🛡️ +1盾', 'info');
+      toast(`🛡️ ${nm(p)} 察觉前方高租区，提前开启免租护盾！`);
+      renderHUD(); await wait(440); return;
+    }
+  }
+
+  // 阿财 (id 1): tycoon upgrades his own property when rich or during build_boom
+  if (p.id === 1 && (p.cash >= 3600 || activeEventId() === 'build_boom')) {
+    const myProp = S.tiles.filter(t => t.type === 'p' && t.owner === p.id && t.level < 3).sort((a, b) => b.price - a.price)[0];
+    if (myProp && Math.random() < 0.45) {
+      myProp.level++; scene3d.updateTile(myProp.i); sfx.build();
+      scene3d.burstConfetti(myProp.i, 0xffd426, 18);
+      floatText(myProp.i, `🏗️ 极速升${LEVEL_NAMES[myProp.level]}!`, 'gain');
+      toast(`🏗️ ${nm(p)} 发动极速施工，将 ${myProp.name} 升为${LEVEL_NAMES[myProp.level]}！`);
+      renderHUD(); await wait(480); return;
+    }
+  }
+
+  // 多多 (id 2) & general AI: target highest-level rival landmark or block the richest leader!
+  const tg = S.tiles.filter(t => t.type === 'p' && t.owner >= 0 && t.owner !== p.id && t.level > 0)
+    .sort((a, b) => (b.owner === leader?.id ? 2 : 0) + b.level - ((a.owner === leader?.id ? 2 : 0) + a.level))[0];
+  if (tg && Math.random() < (p.id === 2 ? 0.62 : 0.42)) {
+    tg.level--; scene3d.updateTile(tg.i); sfx.pay();
+    scene3d.launchArc(p.pos, tg.i, 0xff4d6d);
+    scene3d.burstExplosion(tg.i);
+    floatText(tg.i, '💣 拆毁!', 'loss');
+    toast(`${nm(p)} 拆毁了 ${tg.name} 一层建筑！`);
+    triggerBomberRelic(p); triggerSharkRelic(p);
+    renderHUD(); await wait(500);
+  } else if (leader && Math.random() < (p.id === 2 ? 0.65 : 0.38)) {
+    const t = S.tiles[(leader.pos + 1 + rand(4)) % N_TILES];
+    if (validTarget('block', t)) {
+      t.block = true; scene3d.updateTile(t.i);
+      scene3d.launchArc(p.pos, t.i, 0xff9f43);
+      floatText(t.i, '🚧 路障!', 'info');
+      toast(`${nm(p)} 瞄准领先者，在 ${t.name} 放了路障！`);
+      triggerBomberRelic(p); renderHUD(); await wait(460);
     }
   }
 }
@@ -1303,7 +1424,7 @@ async function move(p, steps) {
     scene3d.syncPlayers(p.id);
     if (p.pos === 0) {
       passedStart = true;
-      const sal = SALARY * (hasRelic(p, 'double_sal') ? 2 : 1);
+      const sal = SALARY * (hasRelic(p, 'double_sal') ? 2 : 1) * (activeEventId() === 'payday_fest' ? 2 : 1);
       p.cash += sal; sfx.coin();
       scene3d.burstCoins(0, 16);
       celebrateCashGain(0, p.id, 8, true);
@@ -1343,8 +1464,8 @@ async function land(p) {
   await wait(200);
   if (t.type === 'p') await landProp(p, t);
   else if (t.type === 'start') {
-    const bonus = 1000 * (hasRelic(p, 'double_sal') ? 2 : 1);
-    p.cash += bonus; sfx.coin(); toast(`${nm(p)} 停在起点，额外奖 ¥${fmt(bonus)}`);
+    const bonus = 1000 * (hasRelic(p, 'double_sal') ? 2 : 1) * (activeEventId() === 'payday_fest' ? 2 : 1);
+    p.cash += bonus; sfx.coin(); celebrateCashGain(0, p.id, 7, true); toast(`${nm(p)} 停在起点，额外奖 ¥${fmt(bonus)}`);
   } else if (t.type === 'chance') await chance(p);
   else if (t.type === 'tax') {
     const n = S.tiles.filter(x => x.owner === p.id).length;
@@ -1366,13 +1487,33 @@ async function land(p) {
     }
   } else if (t.type === 'bank') {
     if (p.human && !AUTO) {
+      const rc = repayCostOf(p.debt);
+      const btns = [{ label: '领分红 +¥900', kind: 'green', v: 'div' }, { label: '💳 贷款 +¥3,000', kind: 'primary', v: 'loan' }];
+      if (p.debt > 0 && p.cash >= rc) {
+        btns.push({ label: `✅ 9折清债 (-¥${fmt(rc)})`, kind: 'cyan', v: 'repay' });
+      }
       const v = await modal({
         title: '🏦 信贷银行', color: '#b45309',
-        body: `<div class="center muted">稳健领分红，或加杠杆贷款 ¥3,000 疯狂抢地！<br/>当前贷款：¥${fmt(p.debt)}</div>`,
-        buttons: [{ label: '领分红 +¥900', kind: 'green', v: 'div' }, { label: '💳 贷款 +¥3,000', kind: 'primary', v: 'loan' }]
+        body: `<div class="center muted">稳健领分红、杠杆贷款 ¥3,000，或享 9 折信用优惠提前清债！<br/>当前贷款：<b>¥${fmt(p.debt)}</b>${p.debt > 0 ? `（9折清偿仅需 ¥${fmt(rc)}）` : ''}</div>`,
+        buttons: btns
       });
-      if (v === 'loan') { p.cash += 3000; p.debt += 2400; sfx.coin(); toast('💳 贷款 ¥3,000 到账！过圈自动还 ¥600'); }
-      else { p.cash += 900; sfx.coin(); toast('🏦 领取分红 ¥900'); }
+      if (v === 'repay' && p.debt > 0 && p.cash >= rc) {
+        const saved = p.debt - rc;
+        p.cash -= rc; p.debt = 0; sfx.build();
+        scene3d.burstConfetti(p.pos, 0x10b981, 16);
+        floatText(p.pos, '✅ 清债!', 'gain');
+        toast(`✅ 提前还清贷款！实付 ¥${fmt(rc)}，信用减免 ¥${fmt(saved)}！`);
+      } else if (v === 'loan') {
+        p.cash += 3000; p.debt += 2400; sfx.coin(); celebrateCashGain(p.pos, p.id, 7);
+        toast('💳 贷款 ¥3,000 到账！过圈自动还 ¥600');
+      } else {
+        p.cash += 900; sfx.coin(); celebrateCashGain(p.pos, p.id, 5);
+        toast('🏦 领取分红 ¥900');
+      }
+    } else if (p.debt > 0 && !hasRelic(p, 'wallst') && p.cash >= repayCostOf(p.debt) + 2400) {
+      const rc = repayCostOf(p.debt);
+      p.cash -= rc; p.debt = 0;
+      toast(`✅ ${nm(p)} 在银行提前还清了全部贷款！`);
     } else { p.cash += 900; toast(`${nm(p)} 领银行分红 ¥900`); }
   }
   renderHUD();
@@ -1383,14 +1524,18 @@ async function landProp(p, t) {
   if (t.owner === -1) {
     const cost = buyPrice(p, t);
     if (p.cash < cost) return;
+    const zs = zoneStats(S.tiles, t.zone, p.id);
+    const willMono = zs.owned + 1 === zs.total;
+    const aiReserve = willMono ? 400 : (p.id === 1 ? 1000 : 1500);
     const yes = human
       ? await modal({
           title: `🏡 购买【${t.name}】`, color: '#1e3a8a',
           body: `<div class="deed" style="--zd:${ZONES[t.zone]}"><div class="deed-top">${t.name}</div><div class="deed-price">¥${fmt(cost)}</div>
+            <div class="deed-mono ${willMono ? 'hot' : ''}">${willMono ? `👑 买下即完成同色垄断 (${zs.total}/${zs.total})，整街租金翻倍 ×2！` : `同色街区进度：已占 ${zs.owned}/${zs.total}（集齐租金 ×2）`}</div>
             <table class="rent">${[0,1,2,3].map(l => `<tr><td>${LEVEL_NAMES[l]}</td><td>过路费 ¥${fmt(rentAt(t, l, p))}</td></tr>`).join('')}</table></div>`,
           buttons: [{ label: '暂不购买', v: 'n' }, { label: `买下 (¥${fmt(cost)})`, kind: 'primary', v: 'y' }]
         }) === 'y'
-      : p.cash - cost >= 1500;
+      : p.cash - cost >= aiReserve;
     if (yes) {
       p.cash -= cost; t.owner = p.id;
       t.level = hasRelic(p, 'land_god') ? 1 : 0;
@@ -1399,11 +1544,13 @@ async function landProp(p, t) {
       scene3d.triggerReaction(p.id, 'happy', 1.3);
       floatText(t.i, `🏡 购入!`, 'info');
       toast(`${nm(p)} 买下 ${t.name}${t.level ? '（🌟直接升小屋！）' : ''}`);
+      celebrateMonopoly(p, t);
     }
   } else if (t.owner === p.id) {
     if (t.level >= 3) return;
     const c = upCost(p, t);
     if (p.cash < c) return;
+    const aiUpReserve = activeEventId() === 'build_boom' ? 1200 : (p.id === 1 ? 1600 : 2200);
     const yes = human
       ? await modal({
           title: `🏗️ 升级【${t.name}】`, color: '#065f46',
@@ -1412,7 +1559,7 @@ async function landProp(p, t) {
             <div class="muted" style="margin-top:6px">升级费用 <b style="color:#ffd426">¥${fmt(c)}</b></div></div>`,
           buttons: [{ label: '下次', v: 'n' }, { label: `升级 ¥${fmt(c)}`, kind: 'green', v: 'y' }]
         }) === 'y'
-      : p.cash - c >= 2200;
+      : p.cash - c >= aiUpReserve;
     if (yes) {
       p.cash -= c; t.level++; sfx.build(); scene3d.updateTile(t.i);
       scene3d.burstConfetti(t.i, 0xffd426, 22);
@@ -1473,7 +1620,7 @@ async function chance(p) {
   renderHUD();
 }
 
-async function rogueShop(p) {
+async function rogueShop(p, rerolled = false) {
   if (!p.human || AUTO) {
     if (p.cash > 4500) {
       const avail = RELICS.filter(r => !p.relics.includes(r.id));
@@ -1486,20 +1633,25 @@ async function rogueShop(p) {
   const relic = availRelics.length ? availRelics[rand(availRelics.length)] : null;
   const autoUp = hasRelic(p, 'anvil');
 
+  const shopBtns = [
+    ...(!rerolled && p.cash >= 300 ? [{ label: '🔄 刷新货架 ¥300', kind: 'cyan', v: 'reroll' }] : []),
+    { label: '⚒️ 锻造升级 ¥700', kind: 'green', v: 'forge' },
+    { label: '🔥 删牌 ¥600', kind: 'purple', v: 'burn' },
+    { label: '离开', v: 'x' }
+  ];
   const v = await modal({
     title: '🏪 肉鸽构筑商店', color: '#0f766e',
-    body: `<div class="muted center" style="margin-bottom:9px">现金 <b style="color:#ffd426">¥${fmt(p.cash)}</b> · 买牌 / 买遗物 / 锻造升级 / 删牌</div>
+    body: `<div class="muted center" style="margin-bottom:9px">现金 <b style="color:#ffd426">¥${fmt(p.cash)}</b> · 买牌 / 买遗物 / 刷新 / 锻造 / 删牌</div>
       <div class="pick-grid">
         ${cards.map(c => renderPickCardHTML(c, { dataV: `c:${c.id}`, disabled: p.cash < c.price, autoUp, price: c.price, fmt })).join('')}
         ${relic ? renderPickRelicHTML(relic, { dataV: `r:${relic.id}`, disabled: p.cash < relic.price, price: relic.price, fmt }) : ''}
       </div>`,
-    buttons: [
-      { label: '⚒️ 锻造升级 ¥700', kind: 'green', v: 'forge' },
-      { label: '🔥 删牌 ¥600', kind: 'purple', v: 'burn' },
-      { label: '离开', v: 'x' }
-    ]
+    buttons: shopBtns
   });
-  if (v.startsWith('c:')) {
+  if (v === 'reroll' && !rerolled && p.cash >= 300) {
+    p.cash -= 300; sfx.click(); toast('🔄 已刷新商店货架！'); renderHUD();
+    return rogueShop(p, true);
+  } else if (v.startsWith('c:')) {
     const c = CARDS_DB[v.slice(2)];
     if (c && p.cash >= c.price) { p.cash -= c.price; addCardToDeck(p, c.id); sfx.coin(); toast(`购入 ${c.ico}${c.name}！`); }
   } else if (v.startsWith('r:')) {
@@ -1544,11 +1696,17 @@ async function pay(p, amt, to) {
     celebrateCashGain(to.pos, to.id, 6);
     floatText(to.pos, `+¥${fmt(amt)}`, 'gain');
   }
+  if (activeEventId() === 'bailout' && amt >= 400) {
+    const sub = Math.round(amt * 0.2 / 10) * 10;
+    p.cash += sub;
+    floatText(p.pos, `补贴+¥${fmt(sub)}`, 'info');
+  }
   sfx.pay(); renderHUD(); return true;
 }
 
 function endTurn() {
   S.hl = -1;
+  scene3d.setPreviewTile(-1);
   const p = cur();
   if (!p.dead) {
     if (hasRelic(p, 'piggy')) {
@@ -1560,7 +1718,16 @@ function endTurn() {
   if (alive().length <= 1 || (S.players[0].dead && !AUTO)) return finish();
   let n = S.turn, r0 = S.round;
   do { n = (n + 1) % 4; if (n === 0) S.round++; } while (S.players[n].dead);
-  if (S.round !== r0 && (S.round - 1) % 5 === 0) toast(`📈 物价上涨！全图过路费变为 ×${inflation()}`);
+  if (S.round !== r0) {
+    if (S.marketEvent && S.round > S.marketEvent.untilRound) S.marketEvent = null;
+    if (S.round >= 3 && S.round % 3 === 0) {
+      const ev = MARKET_EVENTS[rand(MARKET_EVENTS.length)];
+      S.marketEvent = { id: ev.id, untilRound: S.round + 1 };
+      flashVignette('epic');
+      toast(`📢 全球局势开启：${ev.ico} <b>${ev.name}</b>（${ev.desc}，持续 2 回合）！`);
+    }
+    if ((S.round - 1) % 5 === 0) toast(`📈 物价上涨！全图过路费变为 ×${inflation()}`);
+  }
   S.turn = n;
   startTurn().catch(onErr);
 }
@@ -1645,11 +1812,21 @@ async function playHandCard(handIdx) {
 
   if (c.id === 'remote') {
     const maxN = c.up ? 8 : 6;
+    const opts = Array.from({ length: maxN }, (_, k) => {
+      const n = k + 1;
+      const d = describeLanding(p, n);
+      return `<button class="remote-opt tone-${d.tone}" data-v="${n}">
+        <span class="ro-step">+${n}</span>
+        <span class="ro-tile">${d.name}${d.passStart ? ' 🏁' : ''}</span>
+        <span class="ro-tag">${d.tag}</span>
+      </button>`;
+    }).join('');
     const v = await modal({
-      title: `🎯 ${c.displayName}`, color: '#1d4ed8',
-      body: `<div class="muted center" style="margin-bottom:9px">选择精确前进步数（1~${maxN}）</div><div class="nums">${Array.from({ length: maxN }, (_, k) => k + 1).map(n => `<button class="btn num cyan" data-v="${n}">${n}</button>`).join('')}</div>`,
+      title: `🎯 ${c.displayName} · 战术落点预演`, color: '#1d4ed8',
+      body: `<div class="muted center" style="margin-bottom:9px">实时推演 1~${maxN} 步精确落点（已计入路障拦停与过起点）：</div><div class="remote-grid">${opts}</div>`,
       buttons: [{ label: '取消', v: 'x' }]
     });
+    scene3d.setPreviewTile(-1);
     if (v === 'x' || S.phase !== 'human') return;
     flyCardToBoard(srcRect, c, scene3d.projectTileToScreen(p.pos, 1.3));
     if (onlineMode) {
@@ -1767,6 +1944,7 @@ function onTileClick(i) {
     const old = S.players[t.owner], cost = Math.round(t.price * (c.up ? 1 : 1.2));
     p.cash -= cost; old.cash += cost; t.owner = p.id; scene3d.updateTile(i); scene3d.burstConfetti(i, 0xc084fc, 22); scene3d.triggerReaction(p.id, 'happy', 1.3); scene3d.triggerReaction(old.id, 'shock', 1.3); flashVignette('epic'); floatText(i, '🤝 收购!', 'info'); triggerSharkRelic(p); sfx.build();
     toast(`🤝 强行收购 ${t.name}！`);
+    celebrateMonopoly(p, t);
   }
   cancelTarget();
 }
@@ -1799,13 +1977,15 @@ function showTileHoverTip(idx, clientX, clientY) {
     if (t.type === 'p') {
       const owner = t.owner >= 0 ? S.players[t.owner] : null;
       const isMine = Boolean(owner && owner.human);
+      const zs = zoneStats(S.tiles, t.zone, owner ? owner.id : mySeatIdx());
       const stars = owner && t.level > 0 ? ` ${'★'.repeat(t.level)}` : '';
+      const monoTxt = owner && zs.complete ? ' · 👑垄断×2' : ` · 街区${zs.owned}/${zs.total}`;
       const badge = owner
         ? `<span class="tht-badge" style="background:${owner.color}">${isMine ? '我的' : owner.name}${stars}</span>`
         : `<span class="tht-badge empty">空地</span>`;
       const meta = owner
-        ? `租金 <b>¥${fmt(rentOf(t))}</b> · ${LEVEL_NAMES[t.level]}`
-        : `购价 <b>¥${fmt(t.price)}</b> · 基础租 ¥${fmt(rentAt(t, 0))}`;
+        ? `租金 <b>¥${fmt(rentOf(t))}</b> · ${LEVEL_NAMES[t.level]}${monoTxt}`
+        : `购价 <b>¥${fmt(buyPrice(S.players[mySeatIdx()] || S.players[0], t))}</b>${monoTxt}`;
       el.innerHTML = `<div class="tht-top"><span class="tht-dot" style="background:${ZONES[t.zone]}"></span><strong>${t.name}</strong>${badge}</div><div class="tht-sub">${meta}${t.block ? ' · 🚧路障' : ''}</div>`;
     } else {
       el.innerHTML = `<div class="tht-top"><span class="tht-dot" style="background:${SPECIAL_COLORS[t.type]}"></span><strong>${t.name}</strong><span class="tht-badge empty">功能格</span></div><div class="tht-sub">${SPECIAL_TIPS[t.type] || ''}</div>`;
@@ -1956,10 +2136,40 @@ function triggerRoll() {
 }
 
 $('#rollBtn').onclick = triggerRoll;
-$('#handDock').onclick = e => { const b = e.target.closest('[data-hidx]'); if (b && !b.disabled) { sfx.card(); playHandCard(+b.dataset.hidx).catch(onErr); } };
+$('#handDock').onclick = e => {
+  const b = e.target.closest('[data-hidx]');
+  if (b && !b.disabled) { scene3d.setPreviewTile(-1); sfx.card(); playHandCard(+b.dataset.hidx).catch(onErr); }
+};
+// Live 3D landing preview when hovering fixed-step cards in hand!
+$('#handDock').addEventListener('pointerover', e => {
+  const b = e.target.closest?.('[data-hidx]');
+  if (!b || b.disabled || !S || S.phase !== 'human') { scene3d.setPreviewTile(-1); return; }
+  const me = S.players[mySeatIdx()] || S.players[0];
+  const inst = me?.hand?.[+b.dataset.hidx];
+  if (!inst) return;
+  const id = inst.id;
+  if (id === 'step_2' || id === 'step_4' || id === 'stay') {
+    const steps = id === 'step_2' ? 2 : (id === 'step_4' ? 4 : 0);
+    const d = describeLanding(me, steps);
+    scene3d.setPreviewTile(d.idx);
+  } else {
+    scene3d.setPreviewTile(-1);
+  }
+});
+$('#handDock').addEventListener('pointerleave', () => scene3d.setPreviewTile(-1));
 $('#tipCancel').onclick = () => { sfx.click(); cancelTarget(); };
 $('#viewDeckBtn').onclick = () => { if (S && (S.phase === 'human' || onlineMode)) { sfx.click(); showDeckModal(false); } };
-$('#relicsRow').onclick = e => { const c = e.target.closest('[data-rid]'); if (c) { sfx.click(); const r = getRelic(c.dataset.rid); if (r) toast(`${r.ico} <b>${r.name}</b>：${r.desc}`); } };
+$('#relicsRow').onclick = e => {
+  const mev = e.target.closest('[data-mev]');
+  if (mev) {
+    sfx.click();
+    const ev = activeMarketEvent();
+    if (ev) toast(`📢 <b>${ev.ico} ${ev.name}</b>：${ev.desc}（剩余 ${ev.left} 回合）`);
+    return;
+  }
+  const c = e.target.closest('[data-rid]');
+  if (c) { sfx.click(); const r = getRelic(c.dataset.rid); if (r) toast(`${r.ico} <b>${r.name}</b>：${r.desc}`); }
+};
 const powerBtn = $('#powerBtn');
 function syncPowerBtn() {
   if (!powerBtn) return;

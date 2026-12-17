@@ -261,6 +261,7 @@ export class Scene3D {
     this.fovPunch = 0;
     this.baseFov = 44;
     this.hoveredTileIdx = -1;
+    this.previewTileIdx = -1;
     this.lastHoverCheck = 0;
 
     // External GLB / Blender / AI-3D model pipeline (auto hot-swaps if manifest.json has entries)
@@ -1555,6 +1556,13 @@ export class Scene3D {
     this.shadowDirty = true;
   }
 
+  setPreviewTile(idx = -1) {
+    const next = typeof idx === 'number' ? idx : -1;
+    if (this.previewTileIdx === next) return;
+    this.previewTileIdx = next;
+    this.updateBeacons();
+  }
+
   updateBeacons() {
     const S = this.cb.getState();
     if (!S) return;
@@ -1563,6 +1571,10 @@ export class Scene3D {
       if (S.phase === 'target' && this.cb.isValidTarget(S.target, t)) {
         tm.beacon.visible = true;
         tm.beacon.userData.ring.material.color.setHex(0xff4d6d);
+        tm.beacon.userData.arrow.visible = true;
+      } else if (this.previewTileIdx === i) {
+        tm.beacon.visible = true;
+        tm.beacon.userData.ring.material.color.setHex(0x38bdf8);
         tm.beacon.userData.arrow.visible = true;
       } else if (S.hl === i) {
         tm.beacon.visible = true;

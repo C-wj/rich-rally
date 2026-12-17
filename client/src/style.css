@@ -752,6 +752,22 @@ html[data-world="neon"] .form-err { color: #fda4af; }
   font-weight: 900;
   box-shadow: 0 2.5px 0 rgba(159, 18, 57, 0.35);
 }
+.market-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: linear-gradient(180deg, #fff9db, #ffe08a);
+  border: 2px solid var(--mc, #f59e0b);
+  color: #42291e;
+  border-radius: 999px;
+  padding: 3px 11px;
+  font-size: 11px;
+  font-weight: 900;
+  cursor: pointer;
+  box-shadow: 0 2.5px 0 rgba(180, 83, 9, 0.25), 0 0 12px rgba(255, 212, 38, 0.35);
+  transition: transform .16s var(--spring);
+}
+.market-chip:hover { transform: translateY(-2px) scale(1.05); }
 
 /* ---------- 3D ANCHORED FLOATING NUMBERS ---------- */
 .fx-layer {
@@ -1529,6 +1545,68 @@ html[data-world="neon"] .deck-mini.is-up b { color: #6ee7b7; }
 .deed { border: 2px solid var(--zd, var(--border-accent)); border-radius: 18px; overflow: hidden; background: var(--surface-subtle); }
 .deed-top { background: var(--zd, #f59e0b); color: #fff; font-size: 18px; font-weight: 900; padding: 9px; text-align: center; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.2); }
 .deed-price { font-size: 24px; font-weight: 900; color: var(--cash-ink); text-align: center; padding: 7px 0 4px; }
+.deed-mono {
+  margin: 0 12px 8px;
+  padding: 5px 10px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 800;
+  text-align: center;
+  background: var(--surface-card);
+  border: 1.5px solid var(--border-soft);
+  color: var(--ink-soft);
+}
+.deed-mono.hot {
+  background: linear-gradient(180deg, #fff6b8, #ffd447);
+  border-color: #d97706;
+  color: #42291e;
+  box-shadow: 0 2px 8px rgba(245, 158, 11, 0.32);
+}
+
+.remote-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.remote-opt {
+  border: 2px solid var(--border-warm);
+  background: var(--surface-card);
+  border-radius: 16px;
+  padding: 9px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  font-family: inherit;
+  color: var(--ink);
+  cursor: pointer;
+  box-shadow: var(--inset-gloss), 0 3px 0 var(--shadow-lip);
+  transition: transform .16s var(--spring), border-color .15s;
+}
+.remote-opt:hover { transform: translateY(-2px) scale(1.02); border-color: #0ea5e9; }
+.remote-opt:active { transform: translateY(1px) scale(0.97); }
+.remote-opt.tone-great { border-color: #f59e0b; background: linear-gradient(180deg, #fffdf0, #fef3c7); }
+.remote-opt.tone-good { border-color: #10b981; }
+.remote-opt.tone-danger { border-color: #f43f5e; background: linear-gradient(180deg, #fff5f6, #ffe4e6); }
+html[data-world="neon"] .remote-opt.tone-great { background: rgba(180, 83, 9, 0.25); }
+html[data-world="neon"] .remote-opt.tone-danger { background: rgba(190, 18, 60, 0.28); }
+.ro-step {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #7be8ff, #0ea5e9);
+  color: #0b293b;
+  font-size: 13px;
+  font-weight: 900;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.ro-tile { font-size: 12px; font-weight: 900; color: var(--ink); flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ro-tag { font-size: 10px; font-weight: 800; color: var(--ink-soft); white-space: nowrap; }
+.remote-opt.tone-danger .ro-tag { color: #e11d48; }
+.remote-opt.tone-great .ro-tag { color: #b45309; }
+.remote-opt.tone-good .ro-tag { color: #059669; }
 .rent { width: 100%; border-collapse: collapse; font-size: 12px; }
 .rent td { padding: 5px 16px; border-top: 1px solid var(--border-soft); }
 .rent td:first-child { color: var(--ink-soft); }
@@ -1703,7 +1781,7 @@ html.power-save .mask { background: rgba(34, 22, 18, 0.72); }
     scrollbar-width: none;
   }
   .relics-row::-webkit-scrollbar { display: none; }
-  .relic-chip, .debt-badge { font-size: 10px; padding: 1.5px 8px; white-space: nowrap; flex-shrink: 0; }
+  .relic-chip, .debt-badge, .market-chip { font-size: 10px; padding: 1.5px 8px; white-space: nowrap; flex-shrink: 0; }
 
   .toasts {
     top: calc(max(8px, env(safe-area-inset-top)) + 134px);

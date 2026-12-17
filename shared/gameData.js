@@ -97,3 +97,30 @@ export const ALL_CARD_IDS = Object.keys(CARDS_DB);
 export const STARTER_IDS = ['step_2', 'step_4', 'remote', 'cash_in', 'shield', 'salvage', 'block', 'loan_card'];
 export const RARITY_COL = { common: '#94a3b8', rare: '#45e5ff', epic: '#c084fc' };
 export const getRelic = id => RELICS.find(r => r.id === id);
+
+// Rotating Global Market Events (trigger every 3 rounds, last 2 rounds)
+export const MARKET_EVENTS = [
+  { id: 'build_boom',   ico: '🏗️', name: '基建补贴季', desc: '买地与升级费用 -25%',               col: '#10b981' },
+  { id: 'rent_fever',   ico: '🔥', name: '租金狂欢节', desc: '全图过路费 +40%',                   col: '#f43f5e' },
+  { id: 'energy_surge', ico: '⚡', name: '能量过载周', desc: '全员每回合行动点 +1',               col: '#0ea5e9' },
+  { id: 'payday_fest',  ico: '💎', name: '财富双倍圈', desc: '过/停起点工资额外翻倍',             col: '#f59e0b' },
+  { id: 'bailout',      ico: '🛡️', name: '逆风补贴季', desc: '支付租金/税费后返还 20% 补贴金',    col: '#8b5cf6' }
+];
+export const getMarketEvent = id => MARKET_EVENTS.find(e => e.id === id) || null;
+
+// Single source of truth for same-color district monopoly progress
+export function zoneStats(tiles, zone, ownerId) {
+  const zTiles = tiles.filter(x => x.type === 'p' && x.zone === zone);
+  const owned = ownerId >= 0 ? zTiles.filter(x => x.owner === ownerId).length : 0;
+  return {
+    total: zTiles.length,
+    owned,
+    complete: zTiles.length > 0 && owned === zTiles.length,
+    tiles: zTiles
+  };
+}
+
+// 10% credit-discount early debt payoff at Bank
+export function repayCostOf(debt) {
+  return debt > 0 ? Math.max(100, Math.round(debt * 0.9 / 10) * 10) : 0;
+}

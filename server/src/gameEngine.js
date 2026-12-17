@@ -1,7 +1,8 @@
 // Server-Authoritative Multiplayer Roguelike Monopoly Engine
 import {
   N_TILES, START_CASH, SALARY, RENT_RATES, LEVEL_NAMES,
-  BOARD_LAYOUT, CHARS, RELICS, CARDS_DB, ALL_CARD_IDS, STARTER_IDS, getRelic
+  BOARD_LAYOUT, CHARS, RELICS, CARDS_DB, ALL_CARD_IDS, STARTER_IDS,
+  getRelic, MARKET_EVENTS, getMarketEvent, zoneStats, repayCostOf
 } from '../../shared/gameData.js';
 
 const fmt = n => Math.round(n).toLocaleString('en-US');
@@ -39,12 +40,21 @@ export function inflationOf(game) {
   return 1 + Math.floor((game.round - 1) / 5) * 0.5;
 }
 
-export function buyPriceOf(p, t) {
-  return Math.max(200, Math.round(t.price * (hasRelic(p, 'builder') ? 0.75 : 1) / 10) * 10 - (p.tempBuyDisc || 0));
+export function activeEventId(game) {
+  if (!game?.marketEvent) return null;
+  return game.round <= game.marketEvent.untilRound ? game.marketEvent.id : null;
 }
 
-export function upCostOf(p, t) {
-  return Math.round(t.price * 0.5 * (hasRelic(p, 'builder') ? 0.75 : 1) / 10) * 10;
+export function buyPriceOf(p, t, game = null) {
+  let mult = hasRelic(p, 'builder') ? 0.75 : 1;
+  if (activeEventId(game) === 'build_boom') mult *= 0.75;
+  return Math.max(200, Math.round(t.price * mult / 10) * 10 - (p.tempBuyDisc || 0));
+}
+
+export function upCostOf(p, t, game = null) {
+  let mult = hasRelic(p, 'builder') ? 0.75 : 1;
+  if (activeEventId(game) === 'build_boom') mult *= 0.75;
+  return Math.round(t.price * 0.5 * mult / 10) * 10;
 }
 
 export function worthOf(game, p) {
@@ -55,10 +65,11 @@ export function worthOf(game, p) {
 
 export function rentAt(game, t, lv, ownerObj = null) {
   const o = ownerObj || (t.owner >= 0 ? game.players[t.owner] : null);
-  const mono = o && game.tiles.filter(x => x.type === 'p' && x.zone === t.zone).every(x => x.owner === o.id);
+  const mono = o && zoneStats(game.tiles, t.zone, o.id).complete;
   let rMult = 1;
   if (o && hasRelic(o, 'rent_king')) rMult += 0.35;
   if (o && hasRelic(o, 'wallst') && o.debt > 0) rMult += 0.40;
+  if (activeEventId(game) === 'rent_fever') rMult += 0.40;
   return Math.round(t.price * RENT_RATES[lv] * (mono ? 2 : 1) * rMult * inflationOf(game) / 10) * 10;
 }
 
@@ -139,6 +150,7 @@ export function createMultiplayerGame({ seats, worldId = 'sunset', difficulty = 
     phase: quickMode ? 'action' : 'pick_starter',
     over: false,
     hl: -1,
+    marketEvent: null,
     worldId,
     difficulty,
     rng,
@@ -283,12 +295,28 @@ function payMoney(game, p, amt, to, events) {
     return false;
   }
   p.cash -= amt;
-  events.push({ type: 'vfx', kind: 'pay', tileIdx: p.pos, text: `-¥${fmt(amt)}`, textKind: 'loss', shake: amt >= 1500 ? 0.24 : 0 });
+  events.push({ type: 'vfx', kind: 'pay', seat: p.id, tileIdx: p.pos, text: `-¥${fmt(amt)}`, textKind: 'loss', shake: amt >= 1500 ? 0.24 : 0 });
   if (to) {
     to.cash += amt;
-    events.push({ type: 'vfx', kind: 'coins', tileIdx: to.pos, text: `+¥${fmt(amt)}`, textKind: 'gain' });
+    events.push({ type: 'vfx', kind: 'coins', seat: to.id, tileIdx: to.pos, text: `+¥${fmt(amt)}`, textKind: 'gain' });
+  }
+  if (activeEventId(game) === 'bailout' && amt >= 400) {
+    const sub = Math.round(amt * 0.2 / 10) * 10;
+    p.cash += sub;
+    events.push({ type: 'vfx', kind: 'coins', seat: p.id, tileIdx: p.pos, text: `补贴+¥${fmt(sub)}`, textKind: 'info' });
   }
   return true;
+}
+
+function announceMonopolyIfCompleted(game, p, tile, events) {
+  if (!tile || tile.type !== 'p') return;
+  const zs = zoneStats(game.tiles, tile.zone, p.id);
+  if (zs.complete) {
+    zs.tiles.forEach(zt => {
+      events.push({ type: 'vfx', kind: 'confetti', seat: p.id, tileIdx: zt.i, color: '#ffd426' });
+    });
+    events.push({ type: 'toast', text: `👑 ${p.name} 垄断同色街区！该街区过路费永久翻倍 ×2！` });
+  }
 }
 
 function triggerBomberRelic(game, p, events) {
@@ -322,7 +350,7 @@ function beginTurn(game, events) {
   p.playedThisTurn = 0;
   p.recyclerEnergyUsed = false;
   p.tempBuyDisc = 0;
-  p.maxEnergy = 2 + (hasRelic(p, 'gambler') ? 1 : 0) + (hasRelic(p, 'wallst') && p.debt > 0 ? 1 : 0);
+  p.maxEnergy = 2 + (hasRelic(p, 'gambler') ? 1 : 0) + (hasRelic(p, 'wallst') && p.debt > 0 ? 1 : 0) + (activeEventId(game) === 'energy_surge' ? 1 : 0);
   p.energy = p.maxEnergy;
 
   if (p.jail > 0) {
@@ -360,8 +388,18 @@ function endTurn(game, events) {
     if (next === 0) game.round++;
     if (!game.players[next].dead) break;
   }
-  if (game.round !== prevRound && (game.round - 1) % 5 === 0) {
-    events.push({ type: 'toast', text: `📈 物价上涨！全图过路费变为 ×${inflationOf(game)}` });
+  if (game.round !== prevRound) {
+    if (game.marketEvent && game.round > game.marketEvent.untilRound) {
+      game.marketEvent = null;
+    }
+    if (game.round >= 3 && game.round % 3 === 0) {
+      const ev = MARKET_EVENTS[randInt(MARKET_EVENTS.length, game.rng)];
+      game.marketEvent = { id: ev.id, untilRound: game.round + 1 };
+      events.push({ type: 'toast', text: `📢 全球局势开启：${ev.ico} ${ev.name}（${ev.desc}，持续 2 回合）！` });
+    }
+    if ((game.round - 1) % 5 === 0) {
+      events.push({ type: 'toast', text: `📈 物价上涨！全图过路费变为 ×${inflationOf(game)}` });
+    }
   }
   game.turn = next;
   beginTurn(game, events);
@@ -376,9 +414,9 @@ function executeMove(game, p, steps, events, isAuto) {
     path.push(p.pos);
     if (p.pos === 0) {
       passedStart = true;
-      const sal = SALARY * (hasRelic(p, 'double_sal') ? 2 : 1);
+      const sal = SALARY * (hasRelic(p, 'double_sal') ? 2 : 1) * (activeEventId(game) === 'payday_fest' ? 2 : 1);
       p.cash += sal;
-      events.push({ type: 'vfx', kind: 'coins', tileIdx: 0, text: `+¥${fmt(sal)}`, textKind: 'gain' });
+      events.push({ type: 'vfx', kind: 'coins', seat: p.id, tileIdx: 0, text: `+¥${fmt(sal)}`, textKind: 'gain' });
       events.push({ type: 'toast', text: `${p.name} 经过起点，领薪 ¥${fmt(sal)}` });
       if (p.debt > 0) {
         const rep = Math.min(600, p.debt);
@@ -423,29 +461,34 @@ function resolveLanding(game, p, events, isAuto) {
 
   if (t.type === 'p') {
     if (t.owner === -1) {
-      const cost = buyPriceOf(p, t);
+      const cost = buyPriceOf(p, t, game);
       if (p.cash >= cost) {
+        const zs = zoneStats(game.tiles, t.zone, p.id);
         if (!aiLike) {
           makePrompt(game, p.id, 'buy', {
             tileIdx: t.i,
             tileName: t.name,
             zone: t.zone,
+            zoneOwned: zs.owned,
+            zoneTotal: zs.total,
             cost,
             rents: [0, 1, 2, 3].map(lv => rentAt(game, t, lv, p))
           }, `决定是否购买【${t.name}】`);
           return;
         }
-        if (p.cash - cost >= 1500) {
+        const reserve = zs.owned + 1 === zs.total ? 400 : 1500;
+        if (p.cash - cost >= reserve) {
           p.cash -= cost;
           t.owner = p.id;
           t.level = hasRelic(p, 'land_god') ? 1 : 0;
-          events.push({ type: 'vfx', kind: 'confetti', tileIdx: t.i, color: p.color, text: '🏡 购入!', textKind: 'info' });
+          events.push({ type: 'vfx', kind: 'confetti', seat: p.id, tileIdx: t.i, color: p.color, text: '🏡 购入!', textKind: 'info' });
           events.push({ type: 'toast', text: `${p.name} 买下 ${t.name}${t.level ? '（🌟直接升小屋！）' : ''}` });
+          announceMonopolyIfCompleted(game, p, t, events);
         }
       }
     } else if (t.owner === p.id) {
       if (t.level < 3) {
-        const cost = upCostOf(p, t);
+        const cost = upCostOf(p, t, game);
         if (p.cash >= cost) {
           if (!aiLike) {
             makePrompt(game, p.id, 'upgrade', {
@@ -458,10 +501,10 @@ function resolveLanding(game, p, events, isAuto) {
             }, `决定是否升级【${t.name}】`);
             return;
           }
-          if (p.cash - cost >= 2200) {
+          if (p.cash - cost >= 2000) {
             p.cash -= cost;
             t.level++;
-            events.push({ type: 'vfx', kind: 'confetti', tileIdx: t.i, color: '#ffd426', text: `🏗️ ${LEVEL_NAMES[t.level]}!`, textKind: 'gain' });
+            events.push({ type: 'vfx', kind: 'confetti', seat: p.id, tileIdx: t.i, color: '#ffd426', text: `🏗️ ${LEVEL_NAMES[t.level]}!`, textKind: 'gain' });
             events.push({ type: 'toast', text: `${p.name} 把 ${t.name} 升为${LEVEL_NAMES[t.level]}！` });
           }
         }
@@ -489,9 +532,9 @@ function resolveLanding(game, p, events, isAuto) {
       }
     }
   } else if (t.type === 'start') {
-    const bonus = 1000 * (hasRelic(p, 'double_sal') ? 2 : 1);
+    const bonus = 1000 * (hasRelic(p, 'double_sal') ? 2 : 1) * (activeEventId(game) === 'payday_fest' ? 2 : 1);
     p.cash += bonus;
-    events.push({ type: 'vfx', kind: 'coins', tileIdx: 0, text: `+¥${fmt(bonus)}`, textKind: 'gain' });
+    events.push({ type: 'vfx', kind: 'coins', seat: p.id, tileIdx: 0, text: `+¥${fmt(bonus)}`, textKind: 'gain' });
     events.push({ type: 'toast', text: `${p.name} 停在起点，额外奖 ¥${fmt(bonus)}` });
   } else if (t.type === 'tax') {
     const n = game.tiles.filter(x => x.owner === p.id).length;
@@ -504,11 +547,12 @@ function resolveLanding(game, p, events, isAuto) {
     events.push({ type: 'toast', text: `🚔 ${p.name} 进了监狱，暂停一回合` });
   } else if (t.type === 'bank') {
     if (!aiLike) {
-      makePrompt(game, p.id, 'bank', { debt: p.debt }, '在信贷银行办理业务');
+      const repayCost = repayCostOf(p.debt);
+      makePrompt(game, p.id, 'bank', { debt: p.debt, cash: p.cash, repayCost, canRepay: p.debt > 0 && p.cash >= repayCost }, '在信贷银行办理业务');
       return;
     }
     p.cash += 900;
-    events.push({ type: 'vfx', kind: 'coins', tileIdx: t.i, text: '+¥900', textKind: 'gain' });
+    events.push({ type: 'vfx', kind: 'coins', seat: p.id, tileIdx: t.i, text: '+¥900', textKind: 'gain' });
     events.push({ type: 'toast', text: `${p.name} 领银行分红 ¥900` });
   } else if (t.type === 'park') {
     const avail = RELICS.filter(r => !p.relics.includes(r.id));
@@ -550,6 +594,8 @@ function resolveLanding(game, p, events, isAuto) {
         autoUp: hasRelic(p, 'anvil'),
         cards,
         relic,
+        rerolled: false,
+        canReroll: p.cash >= 300,
         canForge: p.cash >= 700 && p.deck.some(c => !c.up),
         canBurn: p.cash >= 600 && p.deck.length > 4
       }, '逛构筑商店');
@@ -699,15 +745,16 @@ export function applyAction(game, seat, action, isAuto = false) {
         p.cash -= pr.cost;
         t.owner = p.id;
         t.level = hasRelic(p, 'land_god') ? 1 : 0;
-        events.push({ type: 'vfx', kind: 'confetti', tileIdx: t.i, color: p.color, text: '🏡 购入!', textKind: 'info' });
+        events.push({ type: 'vfx', kind: 'confetti', seat: p.id, tileIdx: t.i, color: p.color, text: '🏡 购入!', textKind: 'info' });
         events.push({ type: 'toast', text: `${p.name} 买下 ${t.name}${t.level ? '（🌟直接升小屋！）' : ''}` });
+        announceMonopolyIfCompleted(game, p, t, events);
       }
     } else if (pr.kind === 'upgrade') {
       const t = game.tiles[pr.tileIdx];
       if (choice === 'y' && t.owner === p.id && t.level < 3 && p.cash >= pr.cost) {
         p.cash -= pr.cost;
         t.level++;
-        events.push({ type: 'vfx', kind: 'confetti', tileIdx: t.i, color: '#ffd426', text: `🏗️ ${LEVEL_NAMES[t.level]}!`, textKind: 'gain' });
+        events.push({ type: 'vfx', kind: 'confetti', seat: p.id, tileIdx: t.i, color: '#ffd426', text: `🏗️ ${LEVEL_NAMES[t.level]}!`, textKind: 'gain' });
         events.push({ type: 'toast', text: `${p.name} 把 ${t.name} 升为${LEVEL_NAMES[t.level]}！` });
       }
     } else if (pr.kind === 'rent') {
@@ -719,14 +766,23 @@ export function applyAction(game, seat, action, isAuto = false) {
         events.push({ type: 'toast', text: `${p.name} 向 ${o.name} 付租金 ¥${fmt(pr.rent)}` });
       }
     } else if (pr.kind === 'bank') {
-      if (choice === 'loan') {
+      if (choice === 'repay' && p.debt > 0) {
+        const rc = repayCostOf(p.debt);
+        if (p.cash >= rc) {
+          const saved = p.debt - rc;
+          p.cash -= rc;
+          p.debt = 0;
+          events.push({ type: 'vfx', kind: 'confetti', seat: p.id, tileIdx: p.pos, color: '#10b981', text: '✅ 清债!', textKind: 'gain' });
+          events.push({ type: 'toast', text: `✅ ${p.name} 提前清偿全部贷款（实付 ¥${fmt(rc)}，信用减免 ¥${fmt(saved)}）！` });
+        }
+      } else if (choice === 'loan') {
         p.cash += 3000;
         p.debt += 2400;
-        events.push({ type: 'vfx', kind: 'coins', tileIdx: p.pos, text: '+¥3,000', textKind: 'gain' });
+        events.push({ type: 'vfx', kind: 'coins', seat: p.id, tileIdx: p.pos, text: '+¥3,000', textKind: 'gain' });
         events.push({ type: 'toast', text: `💳 ${p.name} 贷款 ¥3,000 到账！` });
       } else {
         p.cash += 900;
-        events.push({ type: 'vfx', kind: 'coins', tileIdx: p.pos, text: '+¥900', textKind: 'gain' });
+        events.push({ type: 'vfx', kind: 'coins', seat: p.id, tileIdx: p.pos, text: '+¥900', textKind: 'gain' });
         events.push({ type: 'toast', text: `🏦 ${p.name} 领取分红 ¥900` });
       }
     } else if (pr.kind === 'draft') {
@@ -741,7 +797,24 @@ export function applyAction(game, seat, action, isAuto = false) {
         events.push({ type: 'toast', text: `🎁 ${p.name} 获得遗物 ${r.ico}${r.name}！` });
       }
     } else if (pr.kind === 'shop') {
-      if (choice.startsWith('c:')) {
+      if (choice === 'reroll' && !pr.rerolled && p.cash >= 300) {
+        p.cash -= 300;
+        const cards = shuffle(ALL_CARD_IDS, game.rng).slice(0, 2).map(id => CARDS_DB[id]);
+        const availR = RELICS.filter(r => !p.relics.includes(r.id));
+        const relic = availR.length ? availR[randInt(availR.length, game.rng)] : null;
+        events.push({ type: 'toast', text: `🔄 ${p.name} 刷新了商店货架！` });
+        makePrompt(game, p.id, 'shop', {
+          cash: p.cash,
+          autoUp: hasRelic(p, 'anvil'),
+          cards,
+          relic,
+          rerolled: true,
+          canReroll: false,
+          canForge: p.cash >= 700 && p.deck.some(c => !c.up),
+          canBurn: p.cash >= 600 && p.deck.length > 4
+        }, '逛构筑商店');
+        return { ok: true, events };
+      } else if (choice.startsWith('c:')) {
         const c = CARDS_DB[choice.slice(2)];
         if (c && p.cash >= c.price) {
           p.cash -= c.price;
@@ -884,8 +957,9 @@ export function applyAction(game, seat, action, isAuto = false) {
       p.cash -= cost;
       old.cash += cost;
       t.owner = p.id;
-      events.push({ type: 'vfx', kind: 'confetti', tileIdx: t.i, color: '#c084fc', text: '🤝 收购!', textKind: 'info' });
+      events.push({ type: 'vfx', kind: 'confetti', seat: p.id, tileIdx: t.i, color: '#c084fc', text: '🤝 收购!', textKind: 'info' });
       events.push({ type: 'toast', text: `🤝 ${p.name} 强行收购了 ${t.name}！` });
+      announceMonopolyIfCompleted(game, p, t, events);
       triggerSharkRelic(game, p, events);
       return { ok: true, events };
     }
@@ -1105,6 +1179,9 @@ export function sanitizeGameForSeat(game, seat, meta = {}) {
     over: game.over,
     hl: game.hl,
     inflation: inflationOf(game),
+    marketEvent: game.marketEvent && game.round <= game.marketEvent.untilRound
+      ? { ...getMarketEvent(game.marketEvent.id), left: game.marketEvent.untilRound - game.round + 1 }
+      : null,
     worldId: game.worldId,
     difficulty: game.difficulty,
     mySeat: seat,
