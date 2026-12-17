@@ -309,15 +309,15 @@ export class Scene3D {
     });
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.powerSave,
-      powerPreference: this.powerSave ? 'low-power' : 'default'
+      antialias: true,
+      powerPreference: 'default'
     });
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = this.powerSave ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = !this.powerSave;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.06;
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -414,8 +414,12 @@ export class Scene3D {
   }
 
   applyPowerProfile() {
-    const maxDpr = this.powerSave ? 1.35 : 2;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+    // Keep Retina sharpness on mobile (2.25x in power-save, up to 3x in high-quality);
+    // powerSave saves battery via FPS throttling, bloom bypass & on-demand shadows rather than blurring the canvas!
+    const maxDpr = this.powerSave ? 2.25 : 3;
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+    this.renderer.setPixelRatio(dpr);
+    if (this.composer?.setPixelRatio) this.composer.setPixelRatio(dpr);
     this.renderer.shadowMap.autoUpdate = !this.powerSave;
     this.shadowDirty = true;
     if (typeof document !== 'undefined') {
@@ -1113,98 +1117,105 @@ export class Scene3D {
     return m;
   }
 
-  // High-contrast 512x512 crisp board tile art (glare-free, readable even at overview pitch)
+  // Ultra-crisp 768x768 high-contrast board tile art (glare-free, razor-sharp on 3x Retina displays)
   paintTileTexture(t) {
     const S = this.cb.getState();
-    const c = document.createElement('canvas'); c.width = 512; c.height = 512;
+    const c = document.createElement('canvas'); c.width = 768; c.height = 768;
     const ctx = c.getContext('2d');
+    ctx.scale(1.5, 1.5);
     const isProp = t.type === 'p';
     const owner = isProp && t.owner >= 0 ? S.players[t.owner] : null;
     const isMine = Boolean(owner && owner.human);
     const charIcons = ['🧢', '🎩', '🎀', '🐱'];
 
     // Crisp outer rim frame for strong tile separation
-    ctx.fillStyle = isMine ? '#e59a12' : (owner ? owner.color : (isProp ? '#c6ad8f' : '#4a2e22'));
+    ctx.fillStyle = isMine ? '#d98a00' : (owner ? owner.color : (isProp ? '#b89b78' : '#3a2218'));
     ctx.fillRect(0, 0, 512, 512);
 
-    // Warm matte ivory card interior (intentionally slightly warm-toned so it never blows out under sun/bloom)
+    // Warm matte ivory card interior
     ctx.fillStyle = isProp
-      ? (isMine ? '#fff4cc' : (owner ? '#fff6e3' : '#f7efe1'))
+      ? (isMine ? '#fff3c4' : (owner ? '#fff5df' : '#faf2e4'))
       : SPECIAL_COLORS[t.type];
     ctx.beginPath(); ctx.roundRect(12, 12, 488, 488, 46); ctx.fill();
 
     if (isProp) {
       // Bold saturated zone banner across top
       ctx.fillStyle = ZONES[t.zone];
-      ctx.beginPath(); ctx.roundRect(22, 22, 468, 134, [36, 36, 14, 14]); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.18)';
-      ctx.beginPath(); ctx.roundRect(36, 30, 440, 28, 14); ctx.fill();
-      // Subtle dark divider for crisp separation
-      ctx.fillStyle = 'rgba(52,30,20,0.22)';
-      ctx.fillRect(22, 150, 468, 8);
+      ctx.beginPath(); ctx.roundRect(22, 22, 468, 126, [36, 36, 14, 14]); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.beginPath(); ctx.roundRect(36, 30, 440, 24, 12); ctx.fill();
+      ctx.fillStyle = 'rgba(42,22,12,0.28)';
+      ctx.fillRect(22, 142, 468, 8);
 
       // Owner pearl badge
       if (owner) {
-        ctx.fillStyle = isMine ? '#351f15' : '#ffffff';
-        ctx.beginPath(); ctx.arc(88, 89, 46, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = isMine ? '#ffd447' : '#351f15';
+        ctx.fillStyle = isMine ? '#2b160d' : '#ffffff';
+        ctx.beginPath(); ctx.arc(84, 85, 44, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = isMine ? '#ffd447' : '#2b160d';
         ctx.lineWidth = 10; ctx.stroke();
         ctx.textAlign = 'center';
         if (isMine) {
           ctx.fillStyle = '#ffe570';
           ctx.font = '900 54px "PingFang SC", "Microsoft YaHei", sans-serif';
-          ctx.fillText('我', 88, 108);
+          ctx.fillText('我', 84, 104);
         } else {
-          ctx.font = '48px sans-serif';
-          ctx.fillText(charIcons[owner.id % 4], 88, 106);
+          ctx.font = '46px sans-serif';
+          ctx.fillText(charIcons[owner.id % 4], 84, 102);
         }
       }
 
       // Golden stars for upgraded properties
       if (owner && t.level > 0) {
         ctx.fillStyle = '#fff59d';
-        ctx.strokeStyle = '#3b1f14';
-        ctx.lineWidth = 10;
-        ctx.font = '900 62px sans-serif';
+        ctx.strokeStyle = '#2b140b';
+        ctx.lineWidth = 12;
+        ctx.font = '900 66px sans-serif';
         ctx.textAlign = 'center';
         const stars = '★'.repeat(t.level);
-        ctx.strokeText(stars, 296, 112);
-        ctx.fillText(stars, 296, 112);
+        ctx.strokeText(stars, 296, 108);
+        ctx.fillText(stars, 296, 108);
       }
 
-      // Extra-large bold dark espresso property name (readable from overview)
-      ctx.fillStyle = '#26140d';
-      ctx.font = '900 104px "PingFang SC", "Microsoft YaHei", sans-serif';
+      // Extra-bold high-contrast espresso property name with subtle crisp halo
+      ctx.font = '900 116px "PingFang SC", "Microsoft YaHei", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(t.name, 256, 292, 452);
+      ctx.strokeStyle = 'rgba(255,255,255,0.72)';
+      ctx.lineWidth = 10;
+      ctx.strokeText(t.name, 256, 294, 456);
+      ctx.fillStyle = '#180b06';
+      ctx.fillText(t.name, 256, 294, 456);
 
       // High-contrast full-width price / rent pill
-      ctx.fillStyle = owner ? owner.color : '#382218';
-      ctx.beginPath(); ctx.roundRect(28, 340, 456, 134, 44); ctx.fill();
-      ctx.strokeStyle = isMine ? '#ffca28' : 'rgba(38,20,13,0.45)';
-      ctx.lineWidth = isMine ? 12 : 7;
+      ctx.fillStyle = owner ? owner.color : '#2e1a12';
+      ctx.beginPath(); ctx.roundRect(26, 338, 460, 140, 44); ctx.fill();
+      ctx.strokeStyle = isMine ? '#ffca28' : 'rgba(28,14,8,0.52)';
+      ctx.lineWidth = isMine ? 13 : 8;
       ctx.stroke();
 
-      ctx.fillStyle = owner ? '#23120b' : '#ffe86e';
-      ctx.font = '900 76px "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.fillText(owner ? `${isMine ? '★' : ''}租${fmt(this.cb.getRentOf(t))}` : `¥${fmt(t.price)}`, 256, 434, 424);
+      // Adaptive contrast text inside price/rent pill
+      const darkOwnerPill = owner && (owner.color === '#8338ec' || owner.color === '#5352ed');
+      ctx.fillStyle = owner ? (darkOwnerPill ? '#ffffff' : '#1b0d07') : '#ffe86e';
+      ctx.font = '900 84px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillText(owner ? `${isMine ? '★' : ''}租${fmt(this.cb.getRentOf(t))}` : `¥${fmt(t.price)}`, 256, 438, 428);
     } else {
       // Special tile: bold translucent disc + big crisp icon + dark espresso label bar
-      ctx.fillStyle = 'rgba(255,252,245,0.88)';
-      ctx.beginPath(); ctx.arc(256, 188, 126, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(255,252,245,0.90)';
+      ctx.beginPath(); ctx.arc(256, 184, 126, 0, Math.PI * 2); ctx.fill();
 
       const iconMap = { start: '🏁', chance: '❓', tax: '💸', shop: '🏪', forge: '⚒️', jail: '🚔', park: '🎁', bank: '🏦' };
       ctx.textAlign = 'center';
-      ctx.font = '156px sans-serif'; ctx.fillText(iconMap[t.type] || '★', 256, 244);
+      ctx.font = '156px sans-serif'; ctx.fillText(iconMap[t.type] || '★', 256, 240);
 
-      ctx.fillStyle = '#2d1a11';
-      ctx.beginPath(); ctx.roundRect(28, 344, 456, 128, 44); ctx.fill();
-      ctx.fillStyle = '#fff9ee';
-      ctx.font = '900 84px "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.fillText(t.name, 256, 436, 424);
+      ctx.fillStyle = '#24130c';
+      ctx.beginPath(); ctx.roundRect(24, 338, 464, 138, 44); ctx.fill();
+      ctx.fillStyle = '#fffaf0';
+      ctx.font = '900 92px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillText(t.name, 256, 438, 432);
     }
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
     tex.anisotropy = Math.min(16, this.renderer?.capabilities?.getMaxAnisotropy?.() || 8);
     tex.needsUpdate = true;
     return tex;
@@ -1258,7 +1269,8 @@ export class Scene3D {
         metalness: 0.0,
         envMapIntensity: 0.08
       });
-      const topCap = new THREE.Mesh(new THREE.PlaneGeometry(cornerBoost - 0.05, cornerBoost - 0.05), topMat);
+      const topCap = new THREE.Mesh(new THREE.PlaneGeometry(cornerBoost - 0.04, cornerBoost - 0.04), topMat);
+      topCap.rotation.order = 'YXZ';
       topCap.rotation.x = -Math.PI / 2;
       topCap.position.y = 0.173;
       topCap.receiveShadow = true;
@@ -1305,7 +1317,7 @@ export class Scene3D {
       }
 
       this.scene.add(g);
-      this.tileMeshes.push({ group: g, block: plinth, topMat, beacon, bldgGroup, blockMesh, springT: 1, hoverLift: 0, bldgAnimParts: [], bldgStars: [] });
+      this.tileMeshes.push({ group: g, block: plinth, topCap, topMat, beacon, bldgGroup, blockMesh, springT: 1, hoverLift: 0, bldgAnimParts: [], bldgStars: [] });
       if (t.owner >= 0 || t.block) this.updateTile(i, false);
     });
     this.shadowDirty = true;
@@ -1859,14 +1871,14 @@ export class Scene3D {
     return ['俯瞰全景', '英雄跟拍', '高空战术'][this.camMode];
   }
 
-  getFitDistance(baseDist, elevRad, boardHalfSpan = 6.9) {
+  getFitDistance(baseDist, elevRad, boardHalfSpan = 6.2) {
     const aspect = Math.max(0.35, this.camera.aspect || 1);
     const vTan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
     const hTan = vTan * aspect;
-    const frontOffset = 6.25 * Math.cos(elevRad);
+    const frontOffset = 4.35 * Math.cos(elevRad);
     const neededH = boardHalfSpan / hTan + frontOffset;
-    const vertHalfSpan = 6.35 * Math.sin(elevRad) + 1.45;
-    const neededV = vertHalfSpan / (vTan * 0.62) + frontOffset * 0.45;
+    const vertHalfSpan = 6.0 * Math.sin(elevRad) + 1.1;
+    const neededV = vertHalfSpan / (vTan * 0.66) + frontOffset * 0.35;
     return Math.max(baseDist, neededH, neededV);
   }
 
@@ -1929,7 +1941,7 @@ export class Scene3D {
         const pts = [...this.activePointers.values()];
         const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
         if (dist > 10 && this.pinchStartDist > 10) {
-          this.userZoom = THREE.MathUtils.clamp(this.pinchStartZoom * (this.pinchStartDist / dist), 0.58, 1.55);
+          this.userZoom = THREE.MathUtils.clamp(this.pinchStartZoom * (this.pinchStartDist / dist), 0.42, 1.45);
         }
         return;
       }
@@ -1979,7 +1991,7 @@ export class Scene3D {
     el.addEventListener('wheel', e => {
       if (!this.inMatch) return;
       e.preventDefault();
-      this.userZoom = THREE.MathUtils.clamp(this.userZoom * (1 + Math.sign(e.deltaY) * 0.08), 0.58, 1.55);
+      this.userZoom = THREE.MathUtils.clamp(this.userZoom * (1 + Math.sign(e.deltaY) * 0.08), 0.42, 1.45);
     }, { passive: false });
 
     const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2();
@@ -2005,10 +2017,14 @@ export class Scene3D {
     const r = this.container.getBoundingClientRect();
     const w = Math.max(240, Math.round(r.width));
     const h = Math.max(240, Math.round(r.height));
+    const maxDpr = this.powerSave ? 2.25 : 3;
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
     if (this.composer) {
+      if (this.composer.setPixelRatio) this.composer.setPixelRatio(dpr);
       this.composer.setSize(w, h);
     }
   }
@@ -2096,8 +2112,14 @@ export class Scene3D {
     });
     this.rotatingStars.forEach(st => { st.rotation.y += dt * 2.1; });
 
+    // Auto-orient tile text right-side-up to the nearest 90° camera side so text is NEVER upside down!
+    const snapTileYaw = Math.round(this.userYaw / (Math.PI / 2)) * (Math.PI / 2);
+
     // Tile pops, beacons, roadblock blink & plop-style underdamped spring squash-and-stretch + hover lift
     this.tileMeshes.forEach((tm, idx) => {
+      if (tm.topCap && tm.topCap.rotation.y !== snapTileYaw) {
+        tm.topCap.rotation.y = snapTileYaw;
+      }
       const targetHover = (this.inMatch && idx === this.hoveredTileIdx) ? 0.095 : 0;
       tm.hoverLift = THREE.MathUtils.lerp(tm.hoverLift || 0, targetHover, Math.min(1, dt * 14));
 
@@ -2378,28 +2400,28 @@ export class Scene3D {
       this.camTargetLook.set(-1.2 * (1 - portraitBlend * 0.8), 2.1 - portraitBlend * 0.8, -3.2 + portraitBlend * 2.5);
       if (this.scene.fog) { this.scene.fog.near = 40; this.scene.fog.far = 124; }
     } else if (this.camMode === 0) {
-      // Steeper ~38° tabletop pitch & tighter board framing so every tile is crisp & easy to read
-      const elev = THREE.MathUtils.lerp(0.66, 0.90, portraitBlend);
-      const rotSpan = 6.75 + Math.abs(Math.sin(this.userYaw * 2)) * 1.25;
-      const dist = this.getFitDistance(20.4, elev, rotSpan) * this.userZoom;
+      // Steeper tabletop pitch & tighter portrait framing so tiles fill the phone screen crisply!
+      const elev = THREE.MathUtils.lerp(0.68, 0.94, portraitBlend);
+      const rotSpan = THREE.MathUtils.lerp(6.45, 5.95, portraitBlend) + Math.abs(Math.sin(this.userYaw * 2)) * 0.92;
+      const dist = this.getFitDistance(18.2, elev, rotSpan) * this.userZoom;
       const r = dist * Math.cos(elev);
       const y = dist * Math.sin(elev);
       this.camTargetPos.set(Math.sin(this.userYaw) * r, y, Math.cos(this.userYaw) * r);
-      this.camTargetLook.set(0, 0.55 * (1 - portraitBlend * 0.75), 0.35 + portraitBlend * 0.35);
+      this.camTargetLook.set(0, 0.50 * (1 - portraitBlend * 0.8), 0.28 + portraitBlend * 0.22);
       if (this.scene.fog) {
         this.scene.fog.near = Math.max(38, dist + 18);
         this.scene.fog.far = this.scene.fog.near + 86;
       }
     } else if (this.camMode === 1 && S && this.playerModels[S.turn]) {
       const pos = this.playerModels[S.turn].group.position;
-      const followScale = (1 + portraitBlend * 0.55) * this.userZoom;
-      this.camTargetPos.set(pos.x * 0.85, 6.8 * followScale, pos.z + 8.8 * followScale);
-      this.camTargetLook.set(pos.x, 0.8, pos.z);
+      const followScale = (1 + portraitBlend * 0.32) * this.userZoom;
+      this.camTargetPos.set(pos.x * 0.85, 6.2 * followScale, pos.z + 7.4 * followScale);
+      this.camTargetLook.set(pos.x, 0.65, pos.z);
       if (this.scene.fog) { this.scene.fog.near = 36; this.scene.fog.far = 110; }
     } else {
-      const elev = THREE.MathUtils.lerp(1.21, 1.28, portraitBlend);
-      const rotSpan = 7.0 + Math.abs(Math.sin(this.userYaw * 2)) * 1.4;
-      const dist = this.getFitDistance(24.0, elev, rotSpan) * this.userZoom;
+      const elev = THREE.MathUtils.lerp(1.21, 1.30, portraitBlend);
+      const rotSpan = THREE.MathUtils.lerp(6.65, 6.1, portraitBlend) + Math.abs(Math.sin(this.userYaw * 2)) * 1.0;
+      const dist = this.getFitDistance(21.5, elev, rotSpan) * this.userZoom;
       const r = dist * Math.cos(elev);
       const y = dist * Math.sin(elev);
       this.camTargetPos.set(Math.sin(this.userYaw) * r, y, Math.cos(this.userYaw) * r);

@@ -1677,7 +1677,7 @@ html.power-save .mask { background: rgba(34, 22, 18, 0.72); }
   .sr-prop { display: none; }
 
   .energy-box {
-    width: 106px;
+    width: 118px;
     flex-shrink: 0;
     padding: 5px 8px;
     border-width: 1.5px;
@@ -1686,9 +1686,9 @@ html.power-save .mask { background: rgba(34, 22, 18, 0.72); }
     flex-direction: column;
     justify-content: center;
   }
-  .eb-top { font-size: 10px; margin-bottom: 4px; }
-  .eb-key { font-size: 9.5px; padding: 0 5px; }
-  .eb-sub { font-size: 9px; margin-top: 3px; }
+  .eb-top { font-size: 9.5px; margin-bottom: 4px; gap: 4px; white-space: nowrap; }
+  .eb-key { font-size: 9.5px; padding: 1px 6px; white-space: nowrap; flex-shrink: 0; }
+  .eb-sub { font-size: 9px; margin-top: 3px; white-space: nowrap; }
 
   .relics-row {
     position: fixed;
