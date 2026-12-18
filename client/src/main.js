@@ -1,4 +1,5 @@
 import './style.css';
+import './hud.css';
 import {
   N_TILES, START_CASH, SALARY, RENT_RATES, LEVEL_NAMES,
   WORLDS, ZONES, BOARD_LAYOUT, CHARS, RELICS, CARDS_DB,
@@ -260,6 +261,22 @@ function modal({ title, color, body, buttons }) {
 function showTip(text) { $('#tipText').textContent = text; $('#tip').classList.add('show'); }
 function hideTip() { $('#tip').classList.remove('show'); }
 
+function layoutHand() {
+  const dock = $('#handDock');
+  const cards = dock.querySelectorAll('.rcard');
+  const n = cards.length;
+  if (!n) return;
+  const w = cards[0].offsetWidth;
+  const over = n > 1 ? Math.min(w * 0.62, Math.max(16, (n * w - dock.clientWidth) / (n - 1))) : 0;
+  dock.style.setProperty('--hand-overlap', `${-Math.round(over)}px`);
+  cards.forEach((el, i) => {
+    const d = i - (n - 1) / 2;
+    el.style.setProperty('--fr', `${(d * 3.2).toFixed(1)}deg`);
+    el.style.setProperty('--fy', `${(d * d * 2.4).toFixed(1)}px`);
+  });
+}
+window.addEventListener('resize', layoutHand);
+
 const CHAR_ICONS = ['🧢', '🎩', '🎀', '🐱'];
 function renderHUD() {
   if (!S) return;
@@ -273,20 +290,27 @@ function renderHUD() {
     const onDot = onlineMode && !p.ai && onlineMeta?.onlineBySeat
       ? `<span class="online-dot ${onlineMeta.onlineBySeat[p.id] ? 'on' : 'off'}"></span>` : '';
     const autoTag = onlineMode && onlineMeta?.autoPlayBySeat?.[p.id] ? '🤖' : '';
-    return `<div class="score-row ${p.id === S.turn && !S.over ? 'active' : ''} ${p.dead ? 'dead' : ''}">
+    return `<div class="score-row sc ${isMe ? 'me' : ''} ${p.id === S.turn && !S.over ? 'active' : ''} ${p.dead ? 'dead' : ''}">
       <span class="sr-dot" style="background:${p.color}">${CHAR_ICONS[(p.charIdx ?? p.id) % 4]}</span>
-      <span class="sr-name">${p.name}${isMe ? '(你)' : ''}${autoTag}${p.jail ? '🔒' : ''}${p.shields > 0 ? '🛡️' : ''}${onDot}</span>
-      <span class="sr-cash">${p.dead ? '破产' : fmt(p.cash)}</span>
-      <span class="sr-prop">${n}地</span>
+      <span class="sr-name">${p.name}${isMe ? '<i class="sr-you">你</i>' : ''}${autoTag}${p.jail ? '🔒' : ''}${p.shields > 0 ? '🛡️' : ''}${onDot}</span>
+      <span class="sr-cash sc-cash">${p.dead ? '破产' : `¥${fmt(p.cash)}`}</span>
+      <span class="sr-prop" title="持有地产">${n}地</span>
     </div>`;
   }).join('');
 
-  $('#energyText').textContent = `${me.energy} / ${me.maxEnergy}`;
-  $('#energyFill').style.width = `${Math.min(100, Math.round(me.energy / Math.max(1, me.maxEnergy) * 100))}%`;
+  const orb = $('#energyOrb');
+  $('#energyText').textContent = me.energy;
+  $('#energyMax').textContent = `/${me.maxEnergy}`;
+  orb.style.setProperty('--pct', Math.min(100, Math.round(me.energy / Math.max(1, me.maxEnergy) * 100)));
+  orb.classList.toggle('empty', me.energy <= 0);
   const drawCnt = Array.isArray(me.draw) ? me.draw.length : (me.drawCount ?? 0);
   const discCnt = Array.isArray(me.discard) ? me.discard.length : (me.discardCount ?? 0);
-  $('#pileText').textContent = `抽${drawCnt} · 弃${discCnt}`;
-  $('#shieldText').textContent = `🛡️ ${me.shields}层`;
+  $('#drawCount').textContent = drawCnt;
+  $('#drawPile').classList.toggle('empty', !drawCnt);
+  $('#discCount').textContent = discCnt;
+  $('#discPile').classList.toggle('empty', !discCnt);
+  $('#shieldSeal').hidden = !(me.shields > 0);
+  $('#shieldText').textContent = me.shields;
 
   const cp = cur() || me;
   $('#tcOrb').style.background = cp.color;
@@ -330,6 +354,7 @@ function renderHUD() {
     const dis = !can || me.energy < c.cost;
     return renderHandCardHTML(c, idx, { disabled: dis });
   }).join('');
+  layoutHand();
   if (pendingDealAnim) {
     pendingDealAnim = false;
     $('#handDock').querySelectorAll('.rcard').forEach((el, i) => {
@@ -2054,9 +2079,9 @@ function showTileInspector(idx) {
       <div class="ti-body">
         ${owner
           ? `<span>等级：<b>${LEVEL_NAMES[t.level]}</b>${'★'.repeat(t.level)}</span>
-             <span>过路费：<b style="color:#ffd426">¥${fmt(rentOf(t))}</b>${mono ? ' (同色×2)' : ''}</span>
+             <span>过路费：<b class="ti-money">¥${fmt(rentOf(t))}</b>${mono ? ' (同色×2)' : ''}</span>
              ${t.level < 3 ? `<span>升级费：¥${fmt(Math.round(t.price * 0.5))}</span>` : '<span>已满级摩天大楼</span>'}`
-          : `<span>购买价：<b style="color:#ffd426">¥${fmt(t.price)}</b></span>
+          : `<span>购买价：<b class="ti-money">¥${fmt(t.price)}</b></span>
              <span>空地租金：¥${fmt(rentAt(t, 0, S.players[mySeatIdx()]))}</span>
              <span>大楼租金：¥${fmt(rentAt(t, 3, S.players[mySeatIdx()]))}</span>`}
         ${t.block ? '<span style="color:#fb7185">🚧 格上有路障</span>' : ''}

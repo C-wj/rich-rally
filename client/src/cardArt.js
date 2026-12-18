@@ -451,13 +451,10 @@ export function renderHandCardHTML(c, idx, { disabled = false } = {}) {
     ${c.up ? '<span class="holo-foil" aria-hidden="true"></span>' : ''}
     <span class="tilt-glare" aria-hidden="true"></span>
     <span class="rcard-cost">${c.cost}</span>
-    <span class="rcard-type">${pal.label}</span>
+    <span class="rcard-name">${c.displayName}</span>
     <div class="rcard-art">${renderCardArt(c)}</div>
-    <div class="rcard-body">
-      <span class="rcard-name">${c.displayName}</span>
-      <span class="rcard-desc">${c.desc}</span>
-    </div>
-    <span class="rcard-rarity" style="color:${rar.color}">${pips}</span>
+    <span class="rcard-type"><i>${pal.label}</i><em class="rcard-rarity" style="color:${rar.color}">${pips}</em></span>
+    <span class="rcard-desc">${c.desc}</span>
   </button>`;
 }
 

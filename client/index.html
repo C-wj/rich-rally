@@ -137,18 +137,6 @@
         </div>
         <div id="scoreList"></div>
       </div>
-
-      <div class="energy-box">
-        <div class="eb-top">
-          <span>⚡ 行动能量</span>
-          <span class="eb-key" id="energyText">2 / 2</span>
-        </div>
-        <div class="eb-bar"><div class="eb-fill" id="energyFill" style="width:100%"></div></div>
-        <div class="eb-sub">
-          <span id="pileText">抽5 · 弃0</span>
-          <span id="shieldText">🛡️ 0层</span>
-        </div>
-      </div>
     </div>
 
     <div class="tc-panel">
@@ -170,8 +158,33 @@
     <div class="tip" id="tip"><span id="tipText"></span><button id="tipCancel">取消</button></div>
 
     <div class="bottom-dock">
+      <div class="dock-status">
+        <div class="energy-orb" id="energyOrb" title="行动能量：打出手牌消耗">
+          <svg class="eo-bolt" viewBox="0 0 12 16" aria-hidden="true"><path d="M7.4 0 1 9h4l-1 7 7-9.6H6.6z" fill="currentColor"/></svg>
+          <span class="eo-num"><b id="energyText">2</b><i id="energyMax">/2</i></span>
+        </div>
+        <div class="pile" id="drawPile" title="抽牌堆">
+          <span class="pile-stack"><b id="drawCount">5</b></span>
+          <small>抽牌</small>
+        </div>
+        <div class="pile pile-disc" id="discPile" title="弃牌堆">
+          <span class="pile-stack"><b id="discCount">0</b></span>
+          <small>弃牌</small>
+        </div>
+        <div class="shield-seal" id="shieldSeal" title="免租护盾层数" hidden>
+          <svg viewBox="0 0 24 28" aria-hidden="true"><path d="M12 1 2 5v8c0 6.4 4.2 11.4 10 14 5.8-2.6 10-7.6 10-14V5z" fill="currentColor"/></svg>
+          <b id="shieldText">0</b>
+        </div>
+      </div>
       <div class="hand-dock" id="handDock"></div>
-      <button class="roll-cta ready" id="rollBtn">🎲 掷骰子</button>
+      <button class="roll-cta ready" id="rollBtn">
+        <svg class="roll-die" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="2" y="2" width="28" height="28" rx="7" fill="#fffaf0" stroke="#33241a" stroke-width="2.5"/>
+          <circle cx="10" cy="10" r="2.6" fill="#33241a"/><circle cx="22" cy="22" r="2.6" fill="#33241a"/><circle cx="16" cy="16" r="3" fill="#a8281f"/>
+        </svg>
+        <span>掷骰子</span>
+        <kbd>空格</kbd>
+      </button>
     </div>
   </div>
 
