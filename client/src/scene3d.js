@@ -1164,7 +1164,7 @@ export class Scene3D {
           ctx.fillText('我', 84, 104);
         } else {
           ctx.font = '46px sans-serif';
-          ctx.fillText(charIcons[owner.id % 4], 84, 102);
+          ctx.fillText(charIcons[(owner.charIdx ?? owner.id) % 4], 84, 102);
         }
       }
 
@@ -1397,8 +1397,9 @@ export class Scene3D {
       let extModel = null;
       let rig = null;
 
+      const charIdx = (p.charIdx ?? idx) % 4;
       // Hot-swap with external Blender/AI GLB character if configured in manifest.json
-      const ext = this.models.instantiate(`hero_${idx}`, { targetHeight: 1.32 });
+      const ext = this.models.instantiate(`hero_${charIdx}`, { targetHeight: 1.32 });
       if (ext) {
         extModel = ext;
         shadow = this.makeContactShadow(0.46, 0.8);
@@ -1407,7 +1408,7 @@ export class Scene3D {
         g.add(body);
       } else {
         // Handcrafted Blind-Box Vinyl Figurine Rig (characters.js)
-        rig = createCharacterRig(idx, { powerSave: this.powerSave });
+        rig = createCharacterRig(charIdx, { powerSave: this.powerSave });
         body = rig.body;
         shadow = rig.shadow;
         legL = rig.legL;

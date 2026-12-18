@@ -768,6 +768,72 @@ html[data-world="neon"] .form-err { color: #fda4af; }
   transition: transform .16s var(--spring);
 }
 .market-chip:hover { transform: translateY(-2px) scale(1.05); }
+.trait-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--surface-subtle);
+  border: 2px solid #38bdf8;
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 900;
+  cursor: pointer;
+  box-shadow: var(--inset-gloss), 0 2.5px 0 var(--shadow-lip);
+  transition: transform .16s var(--spring);
+}
+.trait-chip:hover { transform: translateY(-2px) scale(1.05); }
+
+/* Title Screen Hero Selector & Ruleset Row */
+.hero-picker-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.hero-picker {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.hero-pill {
+  border: 2px solid var(--border-warm);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 900;
+  padding: 6px 4px;
+  border-radius: 14px;
+  cursor: pointer;
+  box-shadow: var(--inset-gloss), 0 2.5px 0 var(--shadow-lip);
+  transition: transform .16s var(--spring), background .15s, border-color .15s;
+}
+.hero-pill:hover { transform: translateY(-1.5px); border-color: #f4b731; }
+.hero-pill.active {
+  background: linear-gradient(180deg, #ffe773, #ffb703);
+  border-color: rgba(164, 96, 18, 0.45);
+  color: #42291e;
+}
+.hero-trait-line {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink-soft);
+  text-align: center;
+  background: var(--surface-subtle);
+  border: 1.5px solid var(--border-soft);
+  border-radius: 12px;
+  padding: 4px 8px;
+  line-height: 1.3;
+}
+.setup-pills-row {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.setup-pills-row .diff-group { flex: 1; min-width: 148px; }
 
 /* ---------- 3D ANCHORED FLOATING NUMBERS ---------- */
 .fx-layer {
@@ -1781,7 +1847,7 @@ html.power-save .mask { background: rgba(34, 22, 18, 0.72); }
     scrollbar-width: none;
   }
   .relics-row::-webkit-scrollbar { display: none; }
-  .relic-chip, .debt-badge, .market-chip { font-size: 10px; padding: 1.5px 8px; white-space: nowrap; flex-shrink: 0; }
+  .relic-chip, .debt-badge, .market-chip, .trait-chip { font-size: 10px; padding: 1.5px 8px; white-space: nowrap; flex-shrink: 0; }
 
   .toasts {
     top: calc(max(8px, env(safe-area-inset-top)) + 134px);

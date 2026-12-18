@@ -47,11 +47,12 @@ export const BOARD_LAYOUT = [
 ];
 
 export const CHARS = [
-  { name: '小福', color: '#00d4ff', accent: '#ff3b5c', hair: '#2563eb' },
-  { name: '阿财', color: '#ffb703', accent: '#fb5607', hair: '#1e1b4b' },
-  { name: '多多', color: '#8338ec', accent: '#3a86ff', hair: '#fde047' },
-  { name: '金宝', color: '#2ec4b6', accent: '#ff5d8f', hair: '#f472b6' }
+  { charIdx: 0, ico: '🧢', name: '小福', color: '#00d4ff', accent: '#ff3b5c', hair: '#2563eb', traitName: '元气冲刺', traitDesc: '初始自带精准2步+；每回合首张移动牌返 ¥350' },
+  { charIdx: 1, ico: '🎩', name: '阿财', color: '#ffb703', accent: '#fb5607', hair: '#1e1b4b', traitName: '地产大亨', traitDesc: '开局 +¥1,000；买地与升级永久额外 9 折' },
+  { charIdx: 2, ico: '🎀', name: '多多', color: '#8338ec', accent: '#3a86ff', hair: '#fde047', traitName: '战术奇才', traitDesc: '每回合多抽 1 牌(手牌上限6)；打破坏牌奖 ¥400' },
+  { charIdx: 3, ico: '🐱', name: '金宝', color: '#2ec4b6', accent: '#ff5d8f', hair: '#f472b6', traitName: '护盾招财猫', traitDesc: '开局自带 2 层免租盾；过/停起点补 1 盾(上限3)' }
 ];
+export const getHeroSpec = p => CHARS[(p?.charIdx ?? p?.id ?? 0) % CHARS.length];
 
 export const RELICS = [
   { id: 'double_sal', ico: '👑', name: '发薪翻倍券', desc: '过/停起点工资额外 +100%', price: 2200, style: '跑圈流' },

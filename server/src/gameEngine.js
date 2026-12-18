@@ -47,12 +47,14 @@ export function activeEventId(game) {
 
 export function buyPriceOf(p, t, game = null) {
   let mult = hasRelic(p, 'builder') ? 0.75 : 1;
+  if ((p.charIdx ?? p.id) === 1) mult *= 0.9; // 阿财: 地产大亨 -10%
   if (activeEventId(game) === 'build_boom') mult *= 0.75;
   return Math.max(200, Math.round(t.price * mult / 10) * 10 - (p.tempBuyDisc || 0));
 }
 
 export function upCostOf(p, t, game = null) {
   let mult = hasRelic(p, 'builder') ? 0.75 : 1;
+  if ((p.charIdx ?? p.id) === 1) mult *= 0.9; // 阿财: 地产大亨 -10%
   if (activeEventId(game) === 'build_boom') mult *= 0.75;
   return Math.round(t.price * 0.5 * mult / 10) * 10;
 }
@@ -87,8 +89,9 @@ function makeCard(game, id, up = false) {
 }
 
 function drawCards(game, p, count) {
+  const maxHand = (p.charIdx ?? p.id) === 2 ? 6 : 5;
   for (let k = 0; k < count; k++) {
-    if (p.hand.length >= 5) break;
+    if (p.hand.length >= maxHand) break;
     if (!p.draw.length) {
       if (!p.discard.length) break;
       p.draw = shuffle(p.discard, game.rng);
@@ -141,11 +144,12 @@ export function alivePlayers(game) {
   return game.players.filter(p => !p.dead);
 }
 
-export function createMultiplayerGame({ seats, worldId = 'sunset', difficulty = 'casual', quickMode = false, rng = Math.random }) {
+export function createMultiplayerGame({ seats, worldId = 'sunset', difficulty = 'casual', quickMode = false, maxRounds = 0, rng = Math.random }) {
   const game = {
     uidSeq: 0,
     promptSeq: 0,
     round: 1,
+    maxRounds: Number(maxRounds) || 0,
     turn: 0,
     phase: quickMode ? 'action' : 'pick_starter',
     over: false,
@@ -166,27 +170,31 @@ export function createMultiplayerGame({ seats, worldId = 'sunset', difficulty = 
 
   const activeSeats = seats.filter(Boolean);
   game.players = activeSeats.map((s, idx) => {
-    const ch = CHARS[idx % CHARS.length];
-    const deck = STARTER_IDS.map(id => makeCard(game, id, false));
+    const charIdx = Number.isInteger(s.charIdx) ? s.charIdx % CHARS.length : idx % CHARS.length;
+    const ch = CHARS[charIdx];
+    const deck = STARTER_IDS.map(id => makeCard(game, id, charIdx === 0 && id === 'step_2'));
     const bonusAI = s.ai ? (difficulty === 'master' ? 2000 : (difficulty === 'normal' ? 800 : 0)) : 0;
+    const traitCash = charIdx === 1 ? 1000 : 0;
     return {
       id: idx,
+      charIdx,
       userId: s.ai ? null : s.userId,
       name: s.name || ch.name,
       ai: Boolean(s.ai),
       color: ch.color,
       accent: ch.accent,
       hair: ch.hair,
-      cash: START_CASH + bonusAI,
+      cash: START_CASH + bonusAI + traitCash,
       debt: 0,
       pos: 0,
       jail: 0,
       dead: false,
       outAt: null,
-      shields: 0,
+      shields: charIdx === 3 ? 2 : 0,
       energy: 2,
       maxEnergy: 2,
       playedThisTurn: 0,
+      moveBonusUsed: false,
       recyclerEnergyUsed: false,
       tempBuyDisc: 0,
       relics: [],
@@ -241,7 +249,8 @@ function makePrompt(game, seat, kind, data, waitLabel) {
 function checkGameOver(game, events) {
   if (game.over) return true;
   const alive = alivePlayers(game);
-  if (alive.length <= 1) {
+  const reachedLimit = game.maxRounds > 0 && game.round > game.maxRounds;
+  if (alive.length <= 1 || reachedLimit) {
     game.over = true;
     game.phase = 'over';
     game.prompt = null;
@@ -348,6 +357,7 @@ function beginTurn(game, events) {
   game.prompt = null;
   game.pendingQueue = [];
   p.playedThisTurn = 0;
+  p.moveBonusUsed = false;
   p.recyclerEnergyUsed = false;
   p.tempBuyDisc = 0;
   p.maxEnergy = 2 + (hasRelic(p, 'gambler') ? 1 : 0) + (hasRelic(p, 'wallst') && p.debt > 0 ? 1 : 0) + (activeEventId(game) === 'energy_surge' ? 1 : 0);
@@ -360,7 +370,8 @@ function beginTurn(game, events) {
     return;
   }
 
-  drawCards(game, p, hasRelic(p, 'gambler') ? 4 : 3);
+  const drawN = 3 + (hasRelic(p, 'gambler') ? 1 : 0) + ((p.charIdx ?? p.id) === 2 ? 1 : 0);
+  drawCards(game, p, drawN);
   game.phase = 'action';
 }
 
@@ -416,6 +427,10 @@ function executeMove(game, p, steps, events, isAuto) {
       passedStart = true;
       const sal = SALARY * (hasRelic(p, 'double_sal') ? 2 : 1) * (activeEventId(game) === 'payday_fest' ? 2 : 1);
       p.cash += sal;
+      if ((p.charIdx ?? p.id) === 3 && p.shields < 3) {
+        p.shields += 1;
+        events.push({ type: 'toast', text: `🐱 ${p.name} 护盾招财猫：过起点补 1 层免租盾！` });
+      }
       events.push({ type: 'vfx', kind: 'coins', seat: p.id, tileIdx: 0, text: `+¥${fmt(sal)}`, textKind: 'gain' });
       events.push({ type: 'toast', text: `${p.name} 经过起点，领薪 ¥${fmt(sal)}` });
       if (p.debt > 0) {
@@ -924,6 +939,15 @@ export function applyAction(game, seat, action, isAuto = false) {
       events.push({ type: 'vfx', kind: 'coins', tileIdx: p.pos, text: '+¥550', textKind: 'gain' });
       events.push({ type: 'toast', text: `⚡ ${p.name} 连击充能：奖 ¥550！` });
     }
+    if (c.kind === 'move' && (p.charIdx ?? p.id) === 0 && !p.moveBonusUsed) {
+      p.moveBonusUsed = true;
+      p.cash += 350;
+      events.push({ type: 'vfx', kind: 'coins', seat: p.id, tileIdx: p.pos, text: '冲刺+¥350', textKind: 'gain' });
+    }
+    if (c.isAttack && (p.charIdx ?? p.id) === 2) {
+      p.cash += 400;
+      events.push({ type: 'vfx', kind: 'coins', seat: p.id, tileIdx: p.pos, text: '战术+¥400', textKind: 'gain' });
+    }
     if (c.isAttack) triggerBomberRelic(game, p, events);
 
     // Execute targeted cards
@@ -1174,6 +1198,7 @@ export function autoStep(game) {
 export function sanitizeGameForSeat(game, seat, meta = {}) {
   return {
     round: game.round,
+    maxRounds: game.maxRounds || 0,
     turn: game.turn,
     phase: game.phase,
     over: game.over,
@@ -1189,6 +1214,7 @@ export function sanitizeGameForSeat(game, seat, meta = {}) {
     players: game.players.map((p, i) => {
       const base = {
         id: p.id,
+        charIdx: p.charIdx ?? i,
         userId: p.userId,
         name: p.name,
         ai: p.ai,

@@ -2,7 +2,7 @@ import './style.css';
 import {
   N_TILES, START_CASH, SALARY, RENT_RATES, LEVEL_NAMES,
   WORLDS, ZONES, BOARD_LAYOUT, CHARS, RELICS, CARDS_DB,
-  ALL_CARD_IDS, STARTER_IDS, RARITY_COL, getRelic,
+  ALL_CARD_IDS, STARTER_IDS, RARITY_COL, getRelic, getHeroSpec,
   MARKET_EVENTS, getMarketEvent, zoneStats, repayCostOf
 } from '@shared/gameData.js';
 import { ROOM_STATUS, WS_CLIENT, WS_SERVER, QUICK_EMOTES } from '@shared/protocol.js';
@@ -36,6 +36,8 @@ const AUTO = new URLSearchParams(location.search).has('auto');
 let UID = 1;
 let worldIdx = 0;
 let difficulty = 'casual';
+let selectedHeroIdx = Math.max(0, Math.min(3, Number(localStorage.getItem('rr_hero_idx') || 0)));
+let matchRule = 'classic'; // 'classic' | 'sprint15'
 let currentUser = null;
 let playerName = localStorage.getItem('rr_player_name') || '小福';
 let backendOnline = false;
@@ -80,11 +82,13 @@ function activeMarketEvent() {
 function activeEventId() { return activeMarketEvent()?.id || null; }
 const buyPrice = (p, t) => {
   let mult = hasRelic(p, 'builder') ? 0.75 : 1;
+  if ((p.charIdx ?? p.id) === 1) mult *= 0.9; // 阿财: 地产大亨 -10%
   if (activeEventId() === 'build_boom') mult *= 0.75;
   return Math.max(200, Math.round(t.price * mult / 10) * 10 - (p.tempBuyDisc || 0));
 };
 const upCost = (p, t) => {
   let mult = hasRelic(p, 'builder') ? 0.75 : 1;
+  if ((p.charIdx ?? p.id) === 1) mult *= 0.9; // 阿财: 地产大亨 -10%
   if (activeEventId() === 'build_boom') mult *= 0.75;
   return Math.round(t.price * 0.5 * mult / 10) * 10;
 };
@@ -172,8 +176,9 @@ const scene3d = new Scene3D($('#glWrap'), {
 
 // ---------- DECK ENGINE ----------
 function drawCards(p, count) {
+  const maxHand = (p.charIdx ?? p.id) === 2 ? 6 : 5;
   for (let k = 0; k < count; k++) {
-    if (p.hand.length >= 5) break;
+    if (p.hand.length >= maxHand) break;
     if (!p.draw.length) {
       if (!p.discard.length) break;
       p.draw = shuffle(p.discard); p.discard = [];
@@ -261,7 +266,7 @@ function renderHUD() {
   if (!S) return;
   const seat = mySeatIdx();
   const me = S.players[seat] || S.players[0];
-  $('#roundHead').textContent = `第 ${S.round} 回合`;
+  $('#roundHead').textContent = S.maxRounds > 0 ? `第 ${S.round}/${S.maxRounds} 回合` : `第 ${S.round} 回合`;
   $('#inflHead').textContent = `租金 ×${inflation()}`;
   $('#scoreList').innerHTML = S.players.map(p => {
     const n = S.tiles.filter(t => t.owner === p.id).length;
@@ -270,7 +275,7 @@ function renderHUD() {
       ? `<span class="online-dot ${onlineMeta.onlineBySeat[p.id] ? 'on' : 'off'}"></span>` : '';
     const autoTag = onlineMode && onlineMeta?.autoPlayBySeat?.[p.id] ? '🤖' : '';
     return `<div class="score-row ${p.id === S.turn && !S.over ? 'active' : ''} ${p.dead ? 'dead' : ''}">
-      <span class="sr-dot" style="background:${p.color}">${CHAR_ICONS[p.id % 4]}</span>
+      <span class="sr-dot" style="background:${p.color}">${CHAR_ICONS[(p.charIdx ?? p.id) % 4]}</span>
       <span class="sr-name">${p.name}${isMe ? '(你)' : ''}${autoTag}${p.jail ? '🔒' : ''}${p.shields > 0 ? '🛡️' : ''}${onDot}</span>
       <span class="sr-cash">${p.dead ? '破产' : fmt(p.cash)}</span>
       <span class="sr-prop">${n}地</span>
@@ -310,7 +315,9 @@ function renderHUD() {
   const marketHtml = mEv
     ? `<span class="market-chip clickable" data-mev="1" style="--mc:${mEv.col || '#f59e0b'}" title="${mEv.desc}">${mEv.ico} ${mEv.name} · 剩${mEv.left}轮</span>`
     : '';
-  $('#relicsRow').innerHTML = marketHtml + me.relics.map(rid => {
+  const hero = getHeroSpec(me);
+  const traitHtml = `<span class="trait-chip clickable" data-trait="1" title="${hero.traitDesc}">${hero.ico} ${hero.traitName}</span>`;
+  $('#relicsRow').innerHTML = marketHtml + traitHtml + me.relics.map(rid => {
     const r = getRelic(rid);
     return `<span class="relic-chip clickable" data-rid="${rid}" title="${r.desc}">${renderRelicArt(rid, { className: 'relic-chip-svg' })}<span>${r.name}</span></span>`;
   }).join('') + (me.debt > 0 ? `<span class="debt-badge">💳 债¥${fmt(me.debt)}</span>` : '');
@@ -932,6 +939,7 @@ function applyOnlineSnapshot(snap) {
 
   S = {
     round: snap.round,
+    maxRounds: snap.maxRounds || 0,
     turn: snap.turn,
     phase: preserveTarget ? 'target' : (snap.phase === 'action' && snap.turn === onlineMySeat ? 'human' : snap.phase),
     target: preserveTarget ? S.target : null,
@@ -1109,18 +1117,21 @@ async function showOnlineGameOver(payload) {
 
 // ---------- MATCH SETUP & GAME LOOP ----------
 function setupEmptyState() {
+  const heroOrder = [selectedHeroIdx, ...[0, 1, 2, 3].filter(i => i !== selectedHeroIdx)];
   S = {
-    round: 1, turn: 0, phase: 'busy', target: null, targetCardIdx: -1, over: false, hl: -1, marketEvent: null,
+    round: 1, maxRounds: matchRule === 'sprint15' ? 15 : 0, turn: 0, phase: 'busy', target: null, targetCardIdx: -1, over: false, hl: -1, marketEvent: null,
     tiles: BOARD_LAYOUT.map((l, i) => l[0] === 'p'
       ? { i, type: 'p', zone: l[1], name: l[2], price: l[3], owner: -1, level: 0, block: false }
       : { i, type: l[0], name: l[1], block: false }),
-    players: CHARS.map((c, i) => {
-      const deck = STARTER_IDS.map(id => makeCard(id, false));
+    players: heroOrder.map((charIdx, i) => {
+      const c = CHARS[charIdx];
+      const deck = STARTER_IDS.map(id => makeCard(id, charIdx === 0 && id === 'step_2'));
       const bonusAI = difficulty === 'master' ? 2000 : (difficulty === 'normal' ? 800 : 0);
+      const traitCash = charIdx === 1 ? 1000 : 0;
       return {
-        ...c, id: i, name: i === 0 ? playerName : c.name, human: i === 0,
-        cash: START_CASH + (i === 0 ? 0 : bonusAI), debt: 0, pos: 0, jail: 0, dead: false,
-        shields: 0, energy: 2, maxEnergy: 2, playedThisTurn: 0, recyclerEnergyUsed: false, tempBuyDisc: 0,
+        ...c, id: i, charIdx, name: i === 0 ? playerName : c.name, human: i === 0,
+        cash: START_CASH + (i === 0 ? 0 : bonusAI) + traitCash, debt: 0, pos: 0, jail: 0, dead: false,
+        shields: charIdx === 3 ? 2 : 0, energy: 2, maxEnergy: 2, playedThisTurn: 0, moveBonusUsed: false, recyclerEnergyUsed: false, tempBuyDisc: 0,
         relics: [], deck, draw: shuffle(deck), hand: [], discard: []
       };
     })
@@ -1242,7 +1253,7 @@ async function startTurn() {
   if (S.over) return;
   const p = cur();
   S.phase = 'busy';
-  p.playedThisTurn = 0; p.recyclerEnergyUsed = false; p.tempBuyDisc = 0;
+  p.playedThisTurn = 0; p.moveBonusUsed = false; p.recyclerEnergyUsed = false; p.tempBuyDisc = 0;
   p.maxEnergy = 2 + (hasRelic(p, 'gambler') ? 1 : 0) + (hasRelic(p, 'wallst') && p.debt > 0 ? 1 : 0) + (activeEventId() === 'energy_surge' ? 1 : 0);
   p.energy = p.maxEnergy;
   const turnKey = `${S.round}:${S.turn}`;
@@ -1257,7 +1268,8 @@ async function startTurn() {
     await wait(750); return endTurn();
   }
   if (p.human && !AUTO) {
-    drawCards(p, hasRelic(p, 'gambler') ? 4 : 3);
+    const drawN = 3 + (hasRelic(p, 'gambler') ? 1 : 0) + ((p.charIdx ?? p.id) === 2 ? 1 : 0);
+    drawCards(p, drawN);
     pendingDealAnim = true;
     S.phase = 'human'; renderHUD(); return;
   }
@@ -1273,8 +1285,9 @@ async function aiPlayCards(p) {
   const foes = alive().filter(o => o !== p).sort((a, b) => worth(b) - worth(a));
   const leader = foes[0];
 
-  // 金宝 (id 3): defensive shield tactician if facing pricey enemy tiles within 6 steps
-  if (p.id === 3 && p.shields < 2) {
+  const chId = p.charIdx ?? p.id;
+  // 金宝 (charIdx 3): defensive shield tactician if facing pricey enemy tiles within 6 steps
+  if (chId === 3 && p.shields < 2) {
     let dangerAhead = false;
     for (let d = 1; d <= 6; d++) {
       const nt = S.tiles[(p.pos + d) % N_TILES];
@@ -1289,8 +1302,8 @@ async function aiPlayCards(p) {
     }
   }
 
-  // 阿财 (id 1): tycoon upgrades his own property when rich or during build_boom
-  if (p.id === 1 && (p.cash >= 3600 || activeEventId() === 'build_boom')) {
+  // 阿财 (charIdx 1): tycoon upgrades his own property when rich or during build_boom
+  if (chId === 1 && (p.cash >= 3600 || activeEventId() === 'build_boom')) {
     const myProp = S.tiles.filter(t => t.type === 'p' && t.owner === p.id && t.level < 3).sort((a, b) => b.price - a.price)[0];
     if (myProp && Math.random() < 0.45) {
       myProp.level++; scene3d.updateTile(myProp.i); sfx.build();
@@ -1301,10 +1314,10 @@ async function aiPlayCards(p) {
     }
   }
 
-  // 多多 (id 2) & general AI: target highest-level rival landmark or block the richest leader!
+  // 多多 (charIdx 2) & general AI: target highest-level rival landmark or block the richest leader!
   const tg = S.tiles.filter(t => t.type === 'p' && t.owner >= 0 && t.owner !== p.id && t.level > 0)
     .sort((a, b) => (b.owner === leader?.id ? 2 : 0) + b.level - ((a.owner === leader?.id ? 2 : 0) + a.level))[0];
-  if (tg && Math.random() < (p.id === 2 ? 0.62 : 0.42)) {
+  if (tg && Math.random() < (chId === 2 ? 0.62 : 0.42)) {
     tg.level--; scene3d.updateTile(tg.i); sfx.pay();
     scene3d.launchArc(p.pos, tg.i, 0xff4d6d);
     scene3d.burstExplosion(tg.i);
@@ -1312,7 +1325,7 @@ async function aiPlayCards(p) {
     toast(`${nm(p)} 拆毁了 ${tg.name} 一层建筑！`);
     triggerBomberRelic(p); triggerSharkRelic(p);
     renderHUD(); await wait(500);
-  } else if (leader && Math.random() < (p.id === 2 ? 0.65 : 0.38)) {
+  } else if (leader && Math.random() < (chId === 2 ? 0.65 : 0.38)) {
     const t = S.tiles[(leader.pos + 1 + rand(4)) % N_TILES];
     if (validTarget('block', t)) {
       t.block = true; scene3d.updateTile(t.i);
@@ -1426,6 +1439,10 @@ async function move(p, steps) {
       passedStart = true;
       const sal = SALARY * (hasRelic(p, 'double_sal') ? 2 : 1) * (activeEventId() === 'payday_fest' ? 2 : 1);
       p.cash += sal; sfx.coin();
+      if ((p.charIdx ?? p.id) === 3 && p.shields < 3) {
+        p.shields += 1;
+        toast(`🐱 ${nm(p)} 护盾招财猫：过起点补 1 层免租盾！`);
+      }
       scene3d.burstCoins(0, 16);
       celebrateCashGain(0, p.id, 8, true);
       floatText(0, `+¥${fmt(sal)}`, 'gain');
@@ -1526,7 +1543,7 @@ async function landProp(p, t) {
     if (p.cash < cost) return;
     const zs = zoneStats(S.tiles, t.zone, p.id);
     const willMono = zs.owned + 1 === zs.total;
-    const aiReserve = willMono ? 400 : (p.id === 1 ? 1000 : 1500);
+    const aiReserve = willMono ? 400 : ((p.charIdx ?? p.id) === 1 ? 1000 : 1500);
     const yes = human
       ? await modal({
           title: `🏡 购买【${t.name}】`, color: '#1e3a8a',
@@ -1550,7 +1567,7 @@ async function landProp(p, t) {
     if (t.level >= 3) return;
     const c = upCost(p, t);
     if (p.cash < c) return;
-    const aiUpReserve = activeEventId() === 'build_boom' ? 1200 : (p.id === 1 ? 1600 : 2200);
+    const aiUpReserve = activeEventId() === 'build_boom' ? 1200 : ((p.charIdx ?? p.id) === 1 ? 1600 : 2200);
     const yes = human
       ? await modal({
           title: `🏗️ 升级【${t.name}】`, color: '#065f46',
@@ -1719,6 +1736,14 @@ function endTurn() {
   let n = S.turn, r0 = S.round;
   do { n = (n + 1) % 4; if (n === 0) S.round++; } while (S.players[n].dead);
   if (S.round !== r0) {
+    if (S.maxRounds > 0 && S.round > S.maxRounds) {
+      S.round = S.maxRounds;
+      return finish(true);
+    }
+    if (S.maxRounds > 0 && S.maxRounds - S.round <= 2) {
+      flashVignette('epic');
+      toast(`⏱️ 终局冲刺！仅剩最后 <b>${S.maxRounds - S.round + 1}</b> 回合，按总资产决胜！`);
+    }
     if (S.marketEvent && S.round > S.marketEvent.untilRound) S.marketEvent = null;
     if (S.round >= 3 && S.round % 3 === 0) {
       const ev = MARKET_EVENTS[rand(MARKET_EVENTS.length)];
@@ -1732,10 +1757,11 @@ function endTurn() {
   startTurn().catch(onErr);
 }
 
-async function finish() {
+async function finish(byRoundLimit = false) {
   S.over = true; S.phase = 'over'; renderHUD();
   const me = S.players[0];
-  const win = !me.dead;
+  const rk = [...S.players].sort((a, b) => (a.dead - b.dead) || (a.dead ? b.outAt - a.outAt : worth(b) - worth(a)));
+  const win = byRoundLimit ? (rk[0]?.id === me.id && !me.dead) : !me.dead;
   if (win) sfx.win();
 
   // Submit match result to backend leaderboard (authenticated user)
@@ -1754,12 +1780,17 @@ async function finish() {
     api.deleteCloud().catch(() => {});
   }
 
-  const rk = [...S.players].sort((a, b) => (a.dead - b.dead) || (a.dead ? b.outAt - a.outAt : worth(b) - worth(a)));
+  const titleTxt = byRoundLimit
+    ? (win ? '🏆 15回合资产冲刺 · 夺冠！' : '⏱️ 15回合结束 · 惜败')
+    : (win ? '🏆 肉鸽通关 · 你赢啦！' : '💥 你破产了');
+  const subTxt = byRoundLimit
+    ? `15 回合资产冲刺结算 · 冠军：${rk[0].name}`
+    : (win ? `其余对手全部破产 · 共 ${S.round} 回合` : `第 ${S.round} 回合出局`);
   const v = await modal({
-    title: win ? '🏆 肉鸽通关 · 你赢啦！' : '💥 你破产了',
+    title: titleTxt,
     color: win ? '#d97706' : '#1e3a8a',
-    body: `<div class="muted center" style="margin-bottom:10px">${win ? `其余对手全部破产 · 共 ${S.round} 回合` : `第 ${S.round} 回合出局`}${backendOnline ? ' · 战绩已自动上传富豪榜！' : ''}</div>
-      ${rk.map((p, i) => `<div class="rk"><span>#${i + 1} ${p.name}${p.human ? '(你)' : ''}</span><span style="color:#ffd426">${p.dead ? '破产' : '¥' + fmt(worth(p))}</span></div>`).join('')}`,
+    body: `<div class="muted center" style="margin-bottom:10px">${subTxt}${backendOnline ? ' · 战绩已自动上传富豪榜！' : ''}</div>
+      ${rk.map((p, i) => `<div class="rk"><span>#${i + 1} ${CHAR_ICONS[(p.charIdx ?? p.id) % 4]} ${p.name}${p.human ? '(你)' : ''}</span><span style="color:#ffd426">${p.dead ? '破产' : '¥' + fmt(worth(p))}</span></div>`).join('')}`,
     buttons: [{ label: '再来一局', kind: 'primary', v: 'r' }, { label: '返回标题', v: 'home' }]
   });
   if (v === 'r') startGame(false).catch(onErr);
@@ -1785,7 +1816,18 @@ function consumeHandCard(p, handIdx) {
   const [inst] = p.hand.splice(handIdx, 1);
   const c = cardSpec(inst);
   p.energy -= c.cost; p.discard.push(inst); p.playedThisTurn++;
-  if (p.playedThisTurn >= 2 && hasRelic(p, 'combo')) { p.cash += 550; toast('⚡ 连击充能器：连招奖 ¥550！'); }
+  if (p.playedThisTurn >= 2) {
+    floatText(p.pos, `🔥 ${p.playedThisTurn}连击!`, 'gain');
+  }
+  if (p.playedThisTurn >= 2 && hasRelic(p, 'combo')) { p.cash += 550; celebrateCashGain(p.pos, p.id, 5); toast('⚡ 连击充能器：连招奖 ¥550！'); }
+  if (c.kind === 'move' && (p.charIdx ?? p.id) === 0 && !p.moveBonusUsed) {
+    p.moveBonusUsed = true; p.cash += 350; celebrateCashGain(p.pos, p.id, 4);
+    toast('🧢 元气冲刺：首张移动牌返现 ¥350！');
+  }
+  if (c.isAttack && (p.charIdx ?? p.id) === 2) {
+    p.cash += 400; celebrateCashGain(p.pos, p.id, 4);
+    toast('🎀 战术奇才：破坏牌额外奖 ¥400！');
+  }
   if (c.isAttack) triggerBomberRelic(p);
   return c;
 }
@@ -2094,6 +2136,26 @@ function backToTitle() {
 $('#accountBtn').onclick = () => { sfx.click(); openAccountModal('profile'); };
 $('#prevMapBtn').onclick = () => { sfx.click(); worldIdx = (worldIdx + WORLDS.length - 1) % WORLDS.length; applyWorldUI(); };
 $('#nextMapBtn').onclick = () => { sfx.click(); worldIdx = (worldIdx + 1) % WORLDS.length; applyWorldUI(); };
+function syncHeroPickerUI() {
+  const ch = CHARS[selectedHeroIdx] || CHARS[0];
+  document.querySelectorAll('#heroPicker [data-hero]').forEach(b => b.classList.toggle('active', Number(b.dataset.hero) === selectedHeroIdx));
+  const tl = $('#heroTraitLine');
+  if (tl) tl.textContent = `✨ ${ch.traitName}：${ch.traitDesc}`;
+}
+syncHeroPickerUI();
+
+document.querySelectorAll('#heroPicker [data-hero]').forEach(b => b.onclick = () => {
+  sfx.click();
+  selectedHeroIdx = Number(b.dataset.hero);
+  try { localStorage.setItem('rr_hero_idx', String(selectedHeroIdx)); } catch {}
+  syncHeroPickerUI();
+  if (!scene3d.inMatch) setupEmptyState();
+});
+document.querySelectorAll('#ruleGroup [data-rule]').forEach(b => b.onclick = () => {
+  sfx.click();
+  matchRule = b.dataset.rule;
+  document.querySelectorAll('#ruleGroup [data-rule]').forEach(x => x.classList.toggle('active', x === b));
+});
 document.querySelectorAll('[data-diff]').forEach(b => b.onclick = () => {
   sfx.click();
   difficulty = b.dataset.diff;
@@ -2165,6 +2227,14 @@ $('#relicsRow').onclick = e => {
     sfx.click();
     const ev = activeMarketEvent();
     if (ev) toast(`📢 <b>${ev.ico} ${ev.name}</b>：${ev.desc}（剩余 ${ev.left} 回合）`);
+    return;
+  }
+  const tr = e.target.closest('[data-trait]');
+  if (tr) {
+    sfx.click();
+    const me = S?.players?.[mySeatIdx()] || S?.players?.[0];
+    const hero = getHeroSpec(me);
+    toast(`${hero.ico} <b>专属天赋 · ${hero.traitName}</b>：${hero.traitDesc}`);
     return;
   }
   const c = e.target.closest('[data-rid]');
