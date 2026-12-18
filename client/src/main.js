@@ -37,7 +37,6 @@ let UID = 1;
 let worldIdx = 0;
 let difficulty = 'casual';
 let selectedHeroIdx = Math.max(0, Math.min(3, Number(localStorage.getItem('rr_hero_idx') || 0)));
-let matchRule = 'classic'; // 'classic' | 'sprint15'
 let currentUser = null;
 let playerName = localStorage.getItem('rr_player_name') || '小福';
 let backendOnline = false;
@@ -266,7 +265,7 @@ function renderHUD() {
   if (!S) return;
   const seat = mySeatIdx();
   const me = S.players[seat] || S.players[0];
-  $('#roundHead').textContent = S.maxRounds > 0 ? `第 ${S.round}/${S.maxRounds} 回合` : `第 ${S.round} 回合`;
+  $('#roundHead').textContent = `第 ${S.round} 回合`;
   $('#inflHead').textContent = `租金 ×${inflation()}`;
   $('#scoreList').innerHTML = S.players.map(p => {
     const n = S.tiles.filter(t => t.owner === p.id).length;
@@ -939,7 +938,6 @@ function applyOnlineSnapshot(snap) {
 
   S = {
     round: snap.round,
-    maxRounds: snap.maxRounds || 0,
     turn: snap.turn,
     phase: preserveTarget ? 'target' : (snap.phase === 'action' && snap.turn === onlineMySeat ? 'human' : snap.phase),
     target: preserveTarget ? S.target : null,
@@ -1119,7 +1117,7 @@ async function showOnlineGameOver(payload) {
 function setupEmptyState() {
   const heroOrder = [selectedHeroIdx, ...[0, 1, 2, 3].filter(i => i !== selectedHeroIdx)];
   S = {
-    round: 1, maxRounds: matchRule === 'sprint15' ? 15 : 0, turn: 0, phase: 'busy', target: null, targetCardIdx: -1, over: false, hl: -1, marketEvent: null,
+    round: 1, turn: 0, phase: 'busy', target: null, targetCardIdx: -1, over: false, hl: -1, marketEvent: null,
     tiles: BOARD_LAYOUT.map((l, i) => l[0] === 'p'
       ? { i, type: 'p', zone: l[1], name: l[2], price: l[3], owner: -1, level: 0, block: false }
       : { i, type: l[0], name: l[1], block: false }),
@@ -1736,14 +1734,6 @@ function endTurn() {
   let n = S.turn, r0 = S.round;
   do { n = (n + 1) % 4; if (n === 0) S.round++; } while (S.players[n].dead);
   if (S.round !== r0) {
-    if (S.maxRounds > 0 && S.round > S.maxRounds) {
-      S.round = S.maxRounds;
-      return finish(true);
-    }
-    if (S.maxRounds > 0 && S.maxRounds - S.round <= 2) {
-      flashVignette('epic');
-      toast(`⏱️ 终局冲刺！仅剩最后 <b>${S.maxRounds - S.round + 1}</b> 回合，按总资产决胜！`);
-    }
     if (S.marketEvent && S.round > S.marketEvent.untilRound) S.marketEvent = null;
     if (S.round >= 3 && S.round % 3 === 0) {
       const ev = MARKET_EVENTS[rand(MARKET_EVENTS.length)];
@@ -1757,11 +1747,11 @@ function endTurn() {
   startTurn().catch(onErr);
 }
 
-async function finish(byRoundLimit = false) {
+async function finish() {
   S.over = true; S.phase = 'over'; renderHUD();
   const me = S.players[0];
   const rk = [...S.players].sort((a, b) => (a.dead - b.dead) || (a.dead ? b.outAt - a.outAt : worth(b) - worth(a)));
-  const win = byRoundLimit ? (rk[0]?.id === me.id && !me.dead) : !me.dead;
+  const win = !me.dead;
   if (win) sfx.win();
 
   // Submit match result to backend leaderboard (authenticated user)
@@ -1780,16 +1770,10 @@ async function finish(byRoundLimit = false) {
     api.deleteCloud().catch(() => {});
   }
 
-  const titleTxt = byRoundLimit
-    ? (win ? '🏆 15回合资产冲刺 · 夺冠！' : '⏱️ 15回合结束 · 惜败')
-    : (win ? '🏆 肉鸽通关 · 你赢啦！' : '💥 你破产了');
-  const subTxt = byRoundLimit
-    ? `15 回合资产冲刺结算 · 冠军：${rk[0].name}`
-    : (win ? `其余对手全部破产 · 共 ${S.round} 回合` : `第 ${S.round} 回合出局`);
   const v = await modal({
-    title: titleTxt,
+    title: win ? '🏆 肉鸽通关 · 你赢啦！' : '💥 你破产了',
     color: win ? '#d97706' : '#1e3a8a',
-    body: `<div class="muted center" style="margin-bottom:10px">${subTxt}${backendOnline ? ' · 战绩已自动上传富豪榜！' : ''}</div>
+    body: `<div class="muted center" style="margin-bottom:10px">${win ? `其余对手全部破产 · 共 ${S.round} 回合` : `第 ${S.round} 回合出局`}${backendOnline ? ' · 战绩已自动上传富豪榜！' : ''}</div>
       ${rk.map((p, i) => `<div class="rk"><span>#${i + 1} ${CHAR_ICONS[(p.charIdx ?? p.id) % 4]} ${p.name}${p.human ? '(你)' : ''}</span><span style="color:#ffd426">${p.dead ? '破产' : '¥' + fmt(worth(p))}</span></div>`).join('')}`,
     buttons: [{ label: '再来一局', kind: 'primary', v: 'r' }, { label: '返回标题', v: 'home' }]
   });
@@ -2150,11 +2134,6 @@ document.querySelectorAll('#heroPicker [data-hero]').forEach(b => b.onclick = ()
   try { localStorage.setItem('rr_hero_idx', String(selectedHeroIdx)); } catch {}
   syncHeroPickerUI();
   if (!scene3d.inMatch) setupEmptyState();
-});
-document.querySelectorAll('#ruleGroup [data-rule]').forEach(b => b.onclick = () => {
-  sfx.click();
-  matchRule = b.dataset.rule;
-  document.querySelectorAll('#ruleGroup [data-rule]').forEach(x => x.classList.toggle('active', x === b));
 });
 document.querySelectorAll('[data-diff]').forEach(b => b.onclick = () => {
   sfx.click();

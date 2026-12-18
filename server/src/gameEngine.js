@@ -144,12 +144,11 @@ export function alivePlayers(game) {
   return game.players.filter(p => !p.dead);
 }
 
-export function createMultiplayerGame({ seats, worldId = 'sunset', difficulty = 'casual', quickMode = false, maxRounds = 0, rng = Math.random }) {
+export function createMultiplayerGame({ seats, worldId = 'sunset', difficulty = 'casual', quickMode = false, rng = Math.random }) {
   const game = {
     uidSeq: 0,
     promptSeq: 0,
     round: 1,
-    maxRounds: Number(maxRounds) || 0,
     turn: 0,
     phase: quickMode ? 'action' : 'pick_starter',
     over: false,
@@ -249,8 +248,7 @@ function makePrompt(game, seat, kind, data, waitLabel) {
 function checkGameOver(game, events) {
   if (game.over) return true;
   const alive = alivePlayers(game);
-  const reachedLimit = game.maxRounds > 0 && game.round > game.maxRounds;
-  if (alive.length <= 1 || reachedLimit) {
+  if (alive.length <= 1) {
     game.over = true;
     game.phase = 'over';
     game.prompt = null;
@@ -1198,7 +1196,6 @@ export function autoStep(game) {
 export function sanitizeGameForSeat(game, seat, meta = {}) {
   return {
     round: game.round,
-    maxRounds: game.maxRounds || 0,
     turn: game.turn,
     phase: game.phase,
     over: game.over,
