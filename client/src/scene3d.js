@@ -21,6 +21,7 @@ for (let x = 1; x <= 9; x++) RING_XZ.push([x - 4.5, -4.5]);
 for (let z = 1; z <= 8; z++) RING_XZ.push([4.5, z - 4.5]);
 
 const TILE_STEP = 1.24;
+const FIT_V_FILL = 1.07;
 
 export function tilePos3D(idx) {
   const [gx, gz] = RING_XZ[idx];
@@ -260,6 +261,10 @@ export class Scene3D {
     this.shakeAmp = 0;
     this.fovPunch = 0;
     this.baseFov = 44;
+    this.viewInsets = { top: 0, bottom: 0 };
+    this.viewShift = 0;
+    this.viewW = 0;
+    this.viewH = 0;
     this.hoveredTileIdx = -1;
     this.previewTileIdx = -1;
     this.lastHoverCheck = 0;
@@ -1992,6 +1997,19 @@ export class Scene3D {
     return ['俯瞰全景', '英雄跟拍', '高空战术'][this.camMode];
   }
 
+  // HUD-covered strips (CSS px) at the top and bottom of the canvas; the board is framed inside what is left.
+  setViewInsets(top, bottom) {
+    this.viewInsets.top = Math.max(0, top || 0);
+    this.viewInsets.bottom = Math.max(0, bottom || 0);
+  }
+
+  applyViewShift() {
+    if (!this.viewW) return;
+    const shift = Math.round(this.viewShift);
+    if (shift === 0) this.camera.clearViewOffset();
+    else this.camera.setViewOffset(this.viewW, this.viewH, 0, shift, this.viewW, this.viewH);
+  }
+
   getFitDistance(baseDist, elevRad, boardHalfSpan = 6.2) {
     const aspect = Math.max(0.35, this.camera.aspect || 1);
     const vTan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
@@ -1999,7 +2017,10 @@ export class Scene3D {
     const frontOffset = 4.35 * Math.cos(elevRad);
     const neededH = boardHalfSpan / hTan + frontOffset;
     const vertHalfSpan = 6.0 * Math.sin(elevRad) + 1.1;
-    const neededV = vertHalfSpan / (vTan * 0.66) + frontOffset * 0.35;
+    const freeFrac = this.viewH
+      ? THREE.MathUtils.clamp(1 - (this.viewInsets.top + this.viewInsets.bottom) / this.viewH, 0.45, 1)
+      : 0.72;
+    const neededV = vertHalfSpan / (vTan * freeFrac * FIT_V_FILL) + frontOffset * 0.35;
     return Math.max(baseDist, neededH, neededV);
   }
 
@@ -2139,8 +2160,11 @@ export class Scene3D {
     const w = Math.max(240, Math.round(r.width));
     const h = Math.max(240, Math.round(r.height));
     const dpr = this.getTargetDpr();
+    this.viewW = w;
+    this.viewH = h;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.applyViewShift();
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
     if (this.composer) {
@@ -2521,13 +2545,13 @@ export class Scene3D {
       if (this.scene.fog) { this.scene.fog.near = 40; this.scene.fog.far = 124; }
     } else if (this.camMode === 0) {
       // Steeper tabletop pitch & tighter portrait framing so tiles fill the phone screen crisply!
-      const elev = THREE.MathUtils.lerp(0.68, 0.94, portraitBlend);
+      const elev = THREE.MathUtils.lerp(0.78, 0.94, portraitBlend);
       const rotSpan = THREE.MathUtils.lerp(6.45, 5.95, portraitBlend) + Math.abs(Math.sin(this.userYaw * 2)) * 0.92;
-      const dist = this.getFitDistance(18.2, elev, rotSpan) * this.userZoom;
+      const dist = this.getFitDistance(12, elev, rotSpan) * this.userZoom;
       const r = dist * Math.cos(elev);
       const y = dist * Math.sin(elev);
       this.camTargetPos.set(Math.sin(this.userYaw) * r, y, Math.cos(this.userYaw) * r);
-      this.camTargetLook.set(0, 0.50 * (1 - portraitBlend * 0.8), 0.28 + portraitBlend * 0.22);
+      this.camTargetLook.set(0, 0.50 * (1 - portraitBlend * 0.8), THREE.MathUtils.lerp(1.0, 0.5, portraitBlend));
       if (this.scene.fog) {
         this.scene.fog.near = Math.max(38, dist + 18);
         this.scene.fog.far = this.scene.fog.near + 86;
@@ -2541,7 +2565,7 @@ export class Scene3D {
     } else {
       const elev = THREE.MathUtils.lerp(1.21, 1.30, portraitBlend);
       const rotSpan = THREE.MathUtils.lerp(6.65, 6.1, portraitBlend) + Math.abs(Math.sin(this.userYaw * 2)) * 1.0;
-      const dist = this.getFitDistance(21.5, elev, rotSpan) * this.userZoom;
+      const dist = this.getFitDistance(14, elev, rotSpan) * this.userZoom;
       const r = dist * Math.cos(elev);
       const y = dist * Math.sin(elev);
       this.camTargetPos.set(Math.sin(this.userYaw) * r, y, Math.cos(this.userYaw) * r);
@@ -2552,6 +2576,11 @@ export class Scene3D {
       }
     }
 
+    const shiftTarget = this.inMatch ? (this.viewInsets.bottom - this.viewInsets.top) * 0.5 : 0;
+    if (Math.abs(shiftTarget - this.viewShift) > 0.5) {
+      this.viewShift += (shiftTarget - this.viewShift) * Math.min(1, dt * 6);
+      this.applyViewShift();
+    }
     this.camera.position.lerp(this.camTargetPos, Math.min(1, dt * 6));
     if (Math.abs(this.fovPunch) > 0.01) {
       this.fovPunch *= Math.pow(0.008, dt);

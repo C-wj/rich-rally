@@ -550,7 +550,7 @@ html[data-world="neon"] {
 .tile-inspector {
   position: absolute;
   left: 50%;
-  bottom: 218px;
+  bottom: 190px;
   transform: translateX(-50%) translateY(8px);
   z-index: 15;
   width: min(344px, calc(100vw - 24px));
@@ -645,7 +645,7 @@ html[data-world="neon"] {
 .tip {
   position: absolute;
   left: 50%;
-  bottom: 220px;
+  bottom: 192px;
   transform: translateX(-50%);
   z-index: 14;
   display: none;
@@ -838,10 +838,10 @@ html[data-world="neon"] {
   position: relative;
   z-index: 1;
   flex: none;
-  width: 126px;
-  height: 186px;
+  width: 108px;
+  height: 158px;
   margin-left: var(--hand-overlap, -16px);
-  padding: 8px 8px 22px;
+  padding: 7px 7px 20px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -876,7 +876,7 @@ html[data-world="neon"] {
 @media (hover: hover) {
   .rcard:not(:disabled):hover {
     z-index: 8;
-    transform: translateY(-40px) scale(1.14) perspective(600px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+    transform: translateY(-46px) scale(1.3) perspective(600px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6), 0 0 0 2px var(--tt-gold), 0 18px 30px var(--tt-shadow);
   }
 }
@@ -890,17 +890,17 @@ html[data-world="neon"] {
 
 .rcard-cost {
   position: absolute;
-  top: -8px;
-  left: -8px;
+  top: -7px;
+  left: -7px;
   z-index: 6;
-  width: 28px;
-  height: 28px;
+  width: 25px;
+  height: 25px;
   display: grid;
   place-items: center;
   border-radius: 50%;
   border: 2px solid var(--tt-gold);
   background: radial-gradient(circle at 34% 26%, #d3f6ff 0%, #45b8ea 42%, #0e5a94 100%);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 900;
   color: #fff;
   text-shadow: 0 1px 2px rgba(4, 30, 60, 0.85);
@@ -913,9 +913,9 @@ html[data-world="neon"] {
   background: var(--rt, var(--tt-ink-soft));
   border-radius: 3px;
   font-family: var(--tt-serif);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
-  line-height: 18px;
+  line-height: 17px;
   letter-spacing: .5px;
   color: #fffaf0;
   white-space: nowrap;
@@ -927,7 +927,7 @@ html[data-world="neon"] {
 .rcard-art {
   position: relative;
   z-index: 1;
-  height: 66px;
+  height: 54px;
   flex-shrink: 0;
   border: 1px solid rgba(43, 24, 12, 0.45);
   border-radius: 4px;
@@ -954,9 +954,9 @@ html[data-world="neon"] {
 .rcard-desc {
   position: relative;
   z-index: 1;
-  font-size: 10.5px;
+  font-size: 9.5px;
   font-weight: 600;
-  line-height: 1.32;
+  line-height: 1.3;
   color: var(--tt-ink-soft);
 }
 
@@ -1020,12 +1020,12 @@ html[data-world="neon"] {
 
 /* ---------- SHORT LANDSCAPE SCREENS ---------- */
 @media (min-width: 721px) and (max-height: 560px) {
-  .rcard { width: 104px; height: 148px; padding: 6px 6px 22px; gap: 3px; }
-  .rcard-art { height: 50px; }
-  .rcard-name { font-size: 11.5px; line-height: 16px; }
-  .rcard-desc { font-size: 9.5px; }
-  .tile-inspector { bottom: 180px; }
-  .tip { bottom: 182px; }
+  .rcard { width: 94px; height: 136px; padding: 6px 6px 20px; gap: 3px; }
+  .rcard-art { height: 44px; }
+  .rcard-name { font-size: 11px; line-height: 15px; }
+  .rcard-desc { font-size: 9px; }
+  .tile-inspector { bottom: 168px; }
+  .tip { bottom: 170px; }
 }
 
 /* ---------- MOBILE ---------- */
@@ -1154,7 +1154,7 @@ html[data-world="neon"] {
     justify-content: flex-start;
     gap: 7px;
     margin-bottom: 0;
-    padding: 10px 8px 0;
+    padding: 8px 8px 0;
     overflow-x: auto;
     overflow-y: hidden;
     -webkit-overflow-scrolling: touch;
@@ -1163,25 +1163,25 @@ html[data-world="neon"] {
   }
   .hand-dock::-webkit-scrollbar { display: none; }
   .rcard {
-    width: 100px;
-    height: 144px;
+    width: 86px;
+    height: 122px;
     margin-left: 0;
-    padding: 6px 6px 14px;
+    padding: 5px 5px 13px;
     gap: 3px;
     border-radius: 8px;
     transform: none;
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6), 0 3px 8px var(--tt-shadow);
   }
   .rcard:not(:disabled):active { transform: scale(0.96); }
-  .rcard-cost { top: -7px; left: -5px; width: 23px; height: 23px; font-size: 12px; border-width: 1.5px; }
-  .rcard-name { padding-left: 12px; font-size: 11.5px; line-height: 16px; }
-  .rcard-art { height: 44px; }
-  .rcard-type { font-size: 8.5px; padding-bottom: 2px; }
-  .rcard-desc { font-size: 9.5px; line-height: 1.28; }
+  .rcard-cost { top: -6px; left: -5px; width: 21px; height: 21px; font-size: 11.5px; border-width: 1.5px; }
+  .rcard-name { padding-left: 11px; font-size: 10.5px; line-height: 15px; }
+  .rcard-art { height: 36px; }
+  .rcard-type { font-size: 8px; padding-bottom: 2px; }
+  .rcard-desc { font-size: 9px; line-height: 1.25; }
 
-  .tile-inspector { bottom: calc(max(8px, env(safe-area-inset-bottom)) + 214px); }
+  .tile-inspector { bottom: calc(max(8px, env(safe-area-inset-bottom)) + 192px); }
   .tip {
-    bottom: calc(max(8px, env(safe-area-inset-bottom)) + 216px);
+    bottom: calc(max(8px, env(safe-area-inset-bottom)) + 194px);
     max-width: calc(100vw - 16px);
     padding: 4px 5px 4px 12px;
     font-size: 12px;

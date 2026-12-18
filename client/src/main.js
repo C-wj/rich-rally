@@ -277,7 +277,16 @@ function layoutHand() {
     el.style.setProperty('--fy', `${(d * d * 2.4).toFixed(1)}px`);
   });
 }
-window.addEventListener('resize', layoutHand);
+// Tell the 3D camera which strips the HUD covers so the board is framed in the free area.
+function syncViewInsets() {
+  if (!scene3d) return;
+  const vh = window.innerHeight;
+  const mobile = window.innerWidth <= 720;
+  const dock = document.querySelector('.bottom-dock').getBoundingClientRect();
+  const topEl = mobile ? $('#relicsRow') : $('#turnCapsule');
+  scene3d.setViewInsets(topEl.getBoundingClientRect().bottom, vh - dock.top);
+}
+window.addEventListener('resize', () => { layoutHand(); syncViewInsets(); });
 
 const CHAR_ICONS = ['🧢', '🎩', '🎀', '🐱'];
 function renderHUD() {
@@ -357,6 +366,7 @@ function renderHUD() {
     return renderHandCardHTML(c, idx, { disabled: dis });
   }).join('');
   layoutHand();
+  syncViewInsets();
   if (pendingDealAnim) {
     pendingDealAnim = false;
     $('#handDock').querySelectorAll('.rcard').forEach((el, i) => {
