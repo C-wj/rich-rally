@@ -171,7 +171,9 @@ const scene3d = new Scene3D($('#glWrap'), {
   isValidTarget: (kind, t) => validTarget(kind, t),
   onTileClick: i => onTileClick(i),
   onTileInspect: i => showTileInspector(i),
-  onTileHover: (i, cx, cy) => showTileHoverTip(i, cx, cy)
+  onTileHover: (i, cx, cy) => showTileHoverTip(i, cx, cy),
+  onContextLost: () => toast('⚠️ 3D 画布已休眠，切回后自动恢复…'),
+  onContextRestored: () => toast('✨ 3D 画面已自动恢复！')
 });
 
 // ---------- DECK ENGINE ----------
@@ -462,12 +464,16 @@ async function saveToCloud() {
   if (onlineMode) return toast('联机对局由服务端实时托管，断线刷新可自动恢复！');
   if (!backendOnline) return toast('当前为离线模式，无法使用云存档');
   if (!S || S.over) return;
+  if (S.phase !== 'human' || S.turn !== 0) {
+    return toast('请等轮到你的自由操作阶段再保存云存档！');
+  }
   try {
     const snapshot = {
       round: S.round,
       turn: S.turn,
       worldId: WORLDS[worldIdx].id,
       difficulty,
+      marketEvent: S.marketEvent || null,
       tiles: S.tiles,
       players: S.players
     };
@@ -493,23 +499,35 @@ async function resumeFromCloud() {
     $('#hudShell').classList.add('visible');
     $('#viewDeckBtn').style.display = '';
     $('#saveCloudBtn').style.display = '';
+    const restoredTurn = Number.isInteger(snap.turn) ? snap.turn : 0;
+    const restoredPlayers = (snap.players || []).map((p, i) => ({
+      charIdx: i % CHARS.length,
+      moveBonusUsed: false,
+      recyclerEnergyUsed: false,
+      tempBuyDisc: 0,
+      ...p
+    }));
+    const isMyTurn = restoredTurn === 0 && !restoredPlayers[0]?.dead;
     S = {
       round: snap.round,
-      turn: snap.turn,
-      phase: 'human',
+      turn: restoredTurn,
+      phase: isMyTurn ? 'human' : 'busy',
       target: null,
       targetCardIdx: -1,
       over: false,
       hl: -1,
+      marketEvent: snap.marketEvent || null,
       tiles: snap.tiles,
-      players: snap.players
+      players: restoredPlayers
     };
-    UID = Math.max(UID, ...S.players[0].deck.map(c => c.uid + 1));
+    window.__S = S;
+    UID = Math.max(UID, ...(S.players[0]?.deck || []).map(c => c.uid + 1));
     scene3d.buildTiles();
     scene3d.buildPlayers();
     scene3d.syncPlayers();
     renderHUD();
     toast(`📂 已恢复云端存档（第 ${S.round} 回合）！`);
+    if (!isMyTurn) startTurn().catch(onErr);
   } catch (e) {
     toast(`读档失败：${e.message}`);
   }
@@ -732,13 +750,15 @@ function renderLobbyModal() {
           ? `<button class="mini-act-btn danger" data-rm-ai="${idx}">移除</button>`
           : `<button class="mini-act-btn danger" data-kick="${idx}">踢出</button>`)
         : '';
+      const heroIdx = Number.isInteger(s.charIdx) ? s.charIdx % 4 : idx % 4;
+      const heroName = CHARS[heroIdx]?.name || '';
       return `<div class="seat-card filled ${isMe ? 'me' : ''}">
         <div class="seat-top">
-          <span>${CHAR_ICONS[idx % 4]} ${isSeatHost ? '👑' : (s.ai ? '' : '👤')} ${s.name}${isMe ? '(你)' : ''}</span>
+          <span>${CHAR_ICONS[heroIdx]} ${isSeatHost ? '👑' : (s.ai ? '' : '👤')} ${s.name}${isMe ? '(你)' : ''}</span>
           ${actBtn}
         </div>
         <div class="seat-sub">
-          <span style="color:${s.ready ? '#4ade80' : '#fbbf24'}">${s.ready ? '✓ 已准备' : '未准备'}</span>
+          <span style="color:${s.ready ? '#4ade80' : '#fbbf24'}">${s.ready ? '✓ 已准备' : '未准备'} · ${heroName}</span>
           <span>${s.ai ? 'AI 机器人' : (s.online ? '🟢 在线' : '⚪ 离线')}</span>
         </div>
       </div>`;
@@ -770,14 +790,14 @@ function renderLobbyModal() {
   $('#mask').classList.add('show');
 
   if (!onlineRoom) {
-    $('#createPubBtn').onclick = () => gameSocket.send(WS_CLIENT.ROOM_CREATE, { worldId: WORLDS[worldIdx].id, difficulty, visibility: 'public' });
-    $('#createPrivBtn').onclick = () => gameSocket.send(WS_CLIENT.ROOM_CREATE, { worldId: WORLDS[worldIdx].id, difficulty, visibility: 'private' });
+    $('#createPubBtn').onclick = () => gameSocket.send(WS_CLIENT.ROOM_CREATE, { worldId: WORLDS[worldIdx].id, difficulty, visibility: 'public', charIdx: selectedHeroIdx });
+    $('#createPrivBtn').onclick = () => gameSocket.send(WS_CLIENT.ROOM_CREATE, { worldId: WORLDS[worldIdx].id, difficulty, visibility: 'private', charIdx: selectedHeroIdx });
     $('#joinRoomBtn').onclick = () => {
       const code = ($('#roomCodeInput').value || '').trim().toUpperCase();
-      if (code) gameSocket.send(WS_CLIENT.ROOM_JOIN, { code });
+      if (code) gameSocket.send(WS_CLIENT.ROOM_JOIN, { code, charIdx: selectedHeroIdx });
     };
     $('#refreshRoomsBtn').onclick = () => gameSocket.send(WS_CLIENT.ROOM_LIST);
-    m.querySelectorAll('[data-join-code]').forEach(b => b.onclick = () => gameSocket.send(WS_CLIENT.ROOM_JOIN, { code: b.dataset.joinCode }));
+    m.querySelectorAll('[data-join-code]').forEach(b => b.onclick = () => gameSocket.send(WS_CLIENT.ROOM_JOIN, { code: b.dataset.joinCode, charIdx: selectedHeroIdx }));
     $('#closeLobbyBtn').onclick = () => { lobbyOpen = false; $('#mask').classList.remove('show'); };
   } else {
     m.querySelectorAll('[data-add-ai]').forEach(b => b.onclick = () => gameSocket.send(WS_CLIENT.ROOM_ADD_AI));

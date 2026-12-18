@@ -56,6 +56,16 @@ export function createRoomManager({ auth, store, aiDelayMs = 1050, offlineGraceM
     if (room.offlineTimer) { clearTimeout(room.offlineTimer); room.offlineTimer = null; }
   }
 
+  function pickHeroIdx(room, requested) {
+    const n = Number(requested);
+    if (Number.isInteger(n) && n >= 0 && n <= 3) return n;
+    const used = new Set((room?.seats || []).filter(Boolean).map(s => s.charIdx));
+    for (let i = 0; i < 4; i++) {
+      if (!used.has(i)) return i;
+    }
+    return 0;
+  }
+
   function serializeRoom(room) {
     return {
       code: room.code,
@@ -69,6 +79,7 @@ export function createRoomManager({ auth, store, aiDelayMs = 1050, offlineGraceM
         seat: idx,
         userId: s.userId,
         name: s.name,
+        charIdx: Number.isInteger(s.charIdx) ? s.charIdx : idx % 4,
         ai: Boolean(s.ai),
         ready: Boolean(s.ready),
         online: s.ai ? true : isUserOnline(s.userId)
@@ -370,7 +381,7 @@ export function createRoomManager({ auth, store, aiDelayMs = 1050, offlineGraceM
             visibility: payload.visibility === 'private' ? 'private' : 'public',
             createdAt: new Date().toISOString(),
             seats: [
-              { userId, name: freshUser.nickname, ai: false, ready: true },
+              { userId, name: freshUser.nickname, charIdx: pickHeroIdx(null, payload.charIdx), ai: false, ready: true },
               null, null, null
             ],
             game: null,
@@ -409,7 +420,7 @@ export function createRoomManager({ auth, store, aiDelayMs = 1050, offlineGraceM
           if (emptyIdx < 0) return send(ws, WS_SERVER.ERROR, { message: '房间已满 (4/4)' });
 
           leaveRoom(userId);
-          room.seats[emptyIdx] = { userId, name: freshUser.nickname, ai: false, ready: false };
+          room.seats[emptyIdx] = { userId, name: freshUser.nickname, charIdx: pickHeroIdx(room, payload.charIdx), ai: false, ready: false };
           userActiveRoom.set(userId, code);
           broadcastRoomState(room);
           return;
@@ -447,7 +458,7 @@ export function createRoomManager({ auth, store, aiDelayMs = 1050, offlineGraceM
           if (emptyIdx < 0) return send(ws, WS_SERVER.ERROR, { message: '座位已满' });
           const usedNames = new Set(room.seats.filter(Boolean).map(s => s.name));
           const aiName = AI_NAMES.find(n => !usedNames.has(`🤖 ${n}`)) || `🤖 AI-${emptyIdx + 1}`;
-          room.seats[emptyIdx] = { userId: null, name: aiName.startsWith('🤖') ? aiName : `🤖 ${aiName}`, ai: true, ready: true };
+          room.seats[emptyIdx] = { userId: null, name: aiName.startsWith('🤖') ? aiName : `🤖 ${aiName}`, charIdx: pickHeroIdx(room, null), ai: true, ready: true };
           broadcastRoomState(room);
           return;
         }
@@ -515,7 +526,7 @@ export function createRoomManager({ auth, store, aiDelayMs = 1050, offlineGraceM
           if (seated.length < 2) {
             const emptyIdx = room.seats.findIndex(s => s === null);
             if (emptyIdx >= 0) {
-              room.seats[emptyIdx] = { userId: null, name: '🤖 阿尔法', ai: true, ready: true };
+              room.seats[emptyIdx] = { userId: null, name: '🤖 阿尔法', charIdx: pickHeroIdx(room, null), ai: true, ready: true };
             }
           }
           // Compact seats so seat indices 0..N-1 match game.players indices cleanly

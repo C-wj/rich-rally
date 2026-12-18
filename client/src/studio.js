@@ -17,14 +17,16 @@ import {
 bindCardTilt(document);
 
 const stage = document.getElementById('stage');
+const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '') || Math.min(window.innerWidth, window.innerHeight) <= 820;
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 2 : 2.25));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.06;
 stage.appendChild(renderer.domElement);
+renderer.domElement.addEventListener('webglcontextlost', e => e.preventDefault(), false);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xfff5e6);
@@ -54,7 +56,8 @@ const hemi = new THREE.HemisphereLight(0xfffaf2, 0xd9b89c, 0.72);
 const key = new THREE.DirectionalLight(0xfff4e0, 1.48);
 key.position.set(4.5, 8.5, 6.0);
 key.castShadow = true;
-key.shadow.mapSize.set(2048, 2048);
+const shadowRes = isMobile ? 1024 : 2048;
+key.shadow.mapSize.set(shadowRes, shadowRes);
 key.shadow.bias = -0.0004;
 key.shadow.normalBias = 0.02;
 const rim = new THREE.DirectionalLight(0xffdfba, 0.65);
@@ -104,8 +107,29 @@ let activeArchParts = [];
 let activeSirens = [];
 let activeStars = [];
 
+const rigRoots = new Set(rigs.map(r => r.root));
+function disposeShowcaseNode(node) {
+  if (!node || rigRoots.has(node)) return;
+  node.traverse(obj => {
+    if (obj.geometry && !obj.geometry.userData?.shared) {
+      obj.geometry.dispose?.();
+    }
+    const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
+    mats.forEach(mat => {
+      if (!mat || mat.userData?.shared) return;
+      if (mat.map && !mat.map.userData?.shared) mat.map.dispose?.();
+      if (mat.emissiveMap && mat.emissiveMap !== mat.map && !mat.emissiveMap.userData?.shared) mat.emissiveMap.dispose?.();
+      mat.dispose?.();
+    });
+  });
+}
+
 function clearShowcase() {
-  while (showcaseGroup.children.length) showcaseGroup.remove(showcaseGroup.children[0]);
+  while (showcaseGroup.children.length) {
+    const ch = showcaseGroup.children[0];
+    showcaseGroup.remove(ch);
+    disposeShowcaseNode(ch);
+  }
   showcaseGroup.rotation.y = 0;
   activeArchParts = [];
   activeSirens = [];

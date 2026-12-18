@@ -314,6 +314,7 @@ export class Scene3D {
       antialias: true,
       powerPreference: 'default'
     });
+    this.contextLost = false;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = !this.powerSave;
@@ -321,6 +322,46 @@ export class Scene3D {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
     this.container.appendChild(this.renderer.domElement);
+
+    // Graceful iOS Safari / mobile background WebGL context loss & automatic recovery
+    this.renderer.domElement.addEventListener('webglcontextlost', e => {
+      e.preventDefault();
+      this.contextLost = true;
+      this.disposeComposer();
+      this.cb.onContextLost?.();
+    }, false);
+    this.renderer.domElement.addEventListener('webglcontextrestored', () => {
+      this.contextLost = false;
+      try {
+        this.envRT?.dispose?.();
+        const pmrem = new THREE.PMREMGenerator(this.renderer);
+        const roomEnv = new RoomEnvironment();
+        this.envRT = pmrem.fromScene(roomEnv, 0.04);
+        this.scene.environment = this.envRT.texture;
+        roomEnv.dispose();
+        pmrem.dispose();
+      } catch {}
+      this.scene.traverse(obj => {
+        const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
+        mats.forEach(mat => {
+          if (!mat) return;
+          if (mat.map) mat.map.needsUpdate = true;
+          if (mat.emissiveMap) mat.emissiveMap.needsUpdate = true;
+          mat.needsUpdate = true;
+        });
+      });
+      this.setWorld(this.worldIdx);
+      if (this.cb.getState?.()) {
+        this.buildTiles();
+        this.buildPlayers();
+        this.syncPlayers();
+      }
+      this.applyPowerProfile();
+      this.resize();
+      this.shadowDirty = true;
+      this.lastRenderTime = 0;
+      this.cb.onContextRestored?.();
+    }, false);
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(44, 16 / 9, 0.2, 300);
@@ -2110,7 +2151,7 @@ export class Scene3D {
 
   animate(now = 0) {
     requestAnimationFrame(ts => this.animate(ts));
-    if (this.pageHidden) return;
+    if (this.pageHidden || this.contextLost) return;
 
     const isActiveAnim = this.dragging || this.activePointers.size > 0 ||
       this.animDice.active || this.animDice.landing ||
