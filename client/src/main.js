@@ -2133,7 +2133,8 @@ document.querySelectorAll('#heroPicker [data-hero]').forEach(b => b.onclick = ()
   selectedHeroIdx = Number(b.dataset.hero);
   try { localStorage.setItem('rr_hero_idx', String(selectedHeroIdx)); } catch {}
   syncHeroPickerUI();
-  if (!scene3d.inMatch) setupEmptyState();
+  // Zero-allocation instant hero spotlight swap on title screen (avoids rebuilding 36 tile textures!)
+  if (!scene3d.inMatch) scene3d.arrangeTitleHeroes(selectedHeroIdx);
 });
 document.querySelectorAll('[data-diff]').forEach(b => b.onclick = () => {
   sfx.click();

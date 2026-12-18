@@ -152,6 +152,8 @@ function getSharedGeos() {
   sctx.fillStyle = sg;
   sctx.fillRect(0, 0, 128, 128);
   const shadowTex = new THREE.CanvasTexture(sc);
+  [headGeo, hoodieGeo, dressGeo, vestGeo, visorGeo].forEach(g => { g.userData = { ...g.userData, shared: true }; });
+  shadowTex.userData = { shared: true };
 
   SHARED = { headGeo, hoodieGeo, dressGeo, vestGeo, visorGeo, shadowTex };
   return SHARED;
@@ -415,6 +417,7 @@ function buildFaceTexture(profile, expr) {
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
+  tex.userData = { shared: true };
   FACE_CACHE.set(key, tex);
   return tex;
 }

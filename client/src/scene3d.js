@@ -272,6 +272,7 @@ export class Scene3D {
       window.matchMedia?.('(pointer: coarse)').matches ||
       /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '')
     );
+    this.isMobile = isMobile;
     let savedPref = null;
     try { savedPref = localStorage.getItem('rr_power_save'); } catch {}
     this.powerSave = savedPref !== null ? savedPref === '1' : isMobile;
@@ -345,8 +346,9 @@ export class Scene3D {
     this.sunLight = new THREE.DirectionalLight(0xffe9c8, 1.52);
     this.sunLight.position.set(15, 28, 14);
     this.sunLight.castShadow = true;
-    // Always use crisp 2048 shadow map; powerSave saves GPU via on-demand shadow updates (autoUpdate=false) rather than blurry 512px blobs
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    // 1024 crisp PCFSoft shadows on mobile (4MB VRAM) / 2048 on desktop (16MB VRAM) to stay well within iOS WebKit jetsam budget
+    const shadowRes = this.isMobile ? 1024 : 2048;
+    this.sunLight.shadow.mapSize.set(shadowRes, shadowRes);
     this.sunLight.shadow.camera.near = 2;
     this.sunLight.shadow.camera.far = 76;
     this.sunLight.shadow.camera.left = -16;
@@ -362,10 +364,12 @@ export class Scene3D {
     this.rimLight.position.set(-14, 12, -16);
     this.scene.add(this.rimLight);
 
-    // Subtle selective Bloom post-processing composer (high-quality mode)
+    // Subtle selective Bloom post-processing composer (desktop high-quality mode only; mobile uses direct hardware MSAA to avoid iOS FBO OOM)
     this.composer = null;
     this.bloomPass = null;
-    this.initPostProcessing();
+    if (!this.isMobile && !this.powerSave) {
+      this.initPostProcessing();
+    }
 
     this.clock = new THREE.Clock();
     this.camTargetLook = new THREE.Vector3(-1.2, 2.0, -3.2);
@@ -418,12 +422,52 @@ export class Scene3D {
     }
   }
 
+  disposeComposer() {
+    if (!this.composer) return;
+    try {
+      this.composer.renderTarget1?.dispose();
+      this.composer.renderTarget2?.dispose();
+      this.composer.dispose?.();
+    } catch {}
+    this.composer = null;
+    this.bloomPass = null;
+  }
+
+  disposeSubtree(root) {
+    if (!root) return;
+    const keepGeos = new Set([this.geoCoin, this.geoCube, this.geoPuff, this.geoStar, this.geoRing, this.figurineBodyGeo, this.figurineDressGeo]);
+    const keepMats = new Set([this.matGold]);
+    const keepTexs = new Set([this.contactShadowTex, this.blushTex]);
+    root.traverse(obj => {
+      if (obj.geometry && !keepGeos.has(obj.geometry) && !obj.geometry.userData?.shared) {
+        obj.geometry.dispose?.();
+      }
+      const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
+      mats.forEach(mat => {
+        if (!mat || keepMats.has(mat) || mat.userData?.shared) return;
+        if (mat.map && !keepTexs.has(mat.map) && !mat.map.userData?.shared) mat.map.dispose?.();
+        if (mat.emissiveMap && mat.emissiveMap !== mat.map && !keepTexs.has(mat.emissiveMap) && !mat.emissiveMap.userData?.shared) {
+          mat.emissiveMap.dispose?.();
+        }
+        mat.dispose?.();
+      });
+    });
+  }
+
+  getTargetDpr() {
+    // Crisp Retina DPR while staying safely under iOS Safari's GPU memory jetsam limit
+    return Math.min(window.devicePixelRatio || 1, this.isMobile ? 2.25 : 2.5);
+  }
+
   applyPowerProfile() {
-    // Always preserve full native Retina resolution regardless of powerSave;
-    // powerSave saves battery strictly via non-blurry levers (idle FPS throttle, bloom bypass, on-demand shadows, no live CSS blur).
-    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const dpr = this.getTargetDpr();
     this.renderer.setPixelRatio(dpr);
-    if (this.composer?.setPixelRatio) this.composer.setPixelRatio(dpr);
+    if (!this.isMobile && !this.powerSave) {
+      if (!this.composer) this.initPostProcessing();
+      if (this.composer?.setPixelRatio) this.composer.setPixelRatio(dpr);
+    } else {
+      this.disposeComposer();
+    }
     this.renderer.shadowMap.autoUpdate = !this.powerSave;
     this.shadowDirty = true;
     if (typeof document !== 'undefined') {
@@ -1121,12 +1165,11 @@ export class Scene3D {
     return m;
   }
 
-  // Ultra-crisp 768x768 high-contrast board tile art (glare-free, razor-sharp on 3x Retina displays)
+  // Crisp 512x512 high-contrast board tile art (glare-free, >4x oversampled on phone screens, half the iOS VRAM of 768px)
   paintTileTexture(t) {
     const S = this.cb.getState();
-    const c = document.createElement('canvas'); c.width = 768; c.height = 768;
+    const c = document.createElement('canvas'); c.width = 512; c.height = 512;
     const ctx = c.getContext('2d');
-    ctx.scale(1.5, 1.5);
     const isProp = t.type === 'p';
     const owner = isProp && t.owner >= 0 ? S.players[t.owner] : null;
     const isMine = Boolean(owner && owner.human);
@@ -1241,7 +1284,10 @@ export class Scene3D {
 
   buildTiles() {
     const S = this.cb.getState();
-    this.tileMeshes.forEach(tm => this.scene.remove(tm.group));
+    this.tileMeshes.forEach(tm => {
+      this.scene.remove(tm.group);
+      this.disposeSubtree(tm.group);
+    });
     this.tileMeshes.length = 0;
     this.animatedProps.length = 0;
     this.sirenLights.length = 0;
@@ -1343,7 +1389,11 @@ export class Scene3D {
     tm.blockMesh.visible = !!t.block;
 
     if (t.type !== 'p') return;
-    while (tm.bldgGroup.children.length) tm.bldgGroup.remove(tm.bldgGroup.children[0]);
+    while (tm.bldgGroup.children.length) {
+      const ch = tm.bldgGroup.children[0];
+      tm.bldgGroup.remove(ch);
+      this.disposeSubtree(ch);
+    }
     tm.bldgAnimParts = [];
     tm.bldgStars = [];
     if (t.owner >= 0) {
@@ -1386,6 +1436,7 @@ export class Scene3D {
     this.playerModels.forEach(pm => {
       if (pm.extModel) pm.extModel.dispose();
       this.scene.remove(pm.group);
+      this.disposeSubtree(pm.group);
     });
     this.playerModels.length = 0;
 
@@ -1484,7 +1535,7 @@ export class Scene3D {
       this.scene.add(g);
       this.playerModels.push({
         group: g, body, shadow, legL, legR, armL, armR, headGroup, extModel, rig,
-        ptr, turnRing, shieldRing, jailCage,
+        charIdx, ptr, turnRing, shieldRing, jailCage,
         castMeshes, fadeMats, isGhost: false,
         targetPos: p0.clone(), hopT: 1
       });
@@ -1510,7 +1561,7 @@ export class Scene3D {
     this.shadowDirty = true;
   }
 
-  arrangeTitleHeroes() {
+  arrangeTitleHeroes(featuredCharIdx = null) {
     if (this.inMatch) return;
     const spots = [
       [3.1, 0.35, 7.6, 2.35, Math.PI + 0.35],
@@ -1518,14 +1569,27 @@ export class Scene3D {
       [1.0, 0.35, 6.0, 1.55, Math.PI + 0.1],
       [4.5, 0.35, 4.4, 1.45, Math.PI + 0.3]
     ];
-    this.playerModels.forEach((pm, i) => {
+    let ordered = this.playerModels;
+    if (featuredCharIdx !== null && featuredCharIdx !== undefined) {
+      const lead = this.playerModels.find(pm => pm.charIdx === featuredCharIdx);
+      if (lead) {
+        ordered = [lead, ...this.playerModels.filter(pm => pm !== lead)];
+      }
+    }
+    ordered.forEach((pm, i) => {
       const sp = spots[i];
       if (!sp) return;
       pm.group.position.set(sp[0], sp[1], sp[2]);
       pm.targetPos.set(sp[0], sp[1], sp[2]);
       pm.group.scale.setScalar(sp[3]);
       pm.group.rotation.y = sp[4];
+      if (i === 0 && featuredCharIdx !== null) {
+        pm.hopT = 0.25;
+        pm.reactExpr = 'happy';
+        pm.reactTimer = 1.1;
+      }
     });
+    this.shadowDirty = true;
   }
 
   syncPlayers(hopId = -1) {
@@ -2033,7 +2097,7 @@ export class Scene3D {
     const r = this.container.getBoundingClientRect();
     const w = Math.max(240, Math.round(r.width));
     const h = Math.max(240, Math.round(r.height));
-    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const dpr = this.getTargetDpr();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(dpr);

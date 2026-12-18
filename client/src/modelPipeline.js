@@ -71,6 +71,14 @@ export class ModelPipeline {
       : `${this.baseUrl}${cfg.file}`;
     try {
       const gltf = await this.loader.loadAsync(url);
+      gltf.scene?.traverse(obj => {
+        if (obj.geometry) obj.geometry.userData = { ...obj.geometry.userData, shared: true };
+        const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
+        mats.forEach(mat => {
+          if (mat?.map) mat.map.userData = { ...mat.map.userData, shared: true };
+          if (mat?.emissiveMap) mat.emissiveMap.userData = { ...mat.emissiveMap.userData, shared: true };
+        });
+      });
       this.cache.set(key, { gltf, cfg });
       return true;
     } catch (err) {

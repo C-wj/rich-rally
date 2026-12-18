@@ -37,6 +37,7 @@ function getShadowTex() {
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 128, 128);
   SHARED_SHADOW_TEX = new THREE.CanvasTexture(c);
+  SHARED_SHADOW_TEX.userData = { shared: true };
   return SHARED_SHADOW_TEX;
 }
 
